@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Open Brookline — a 3D civic model of Brookline, Massachusetts</title>
+    <meta name="description" content="An open, contributable 3D model of the Town of Brookline, Massachusetts, built from public GIS records, OpenStreetMap and MBTA data." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231f2a2e'/%3E%3Cpath d='M7 24V13l5-4 5 4v11zM19 24V8h6v16z' fill='%23f4efe6'/%3E%3C/svg%3E" />
+    <script type="module" crossorigin src="./assets/index-CxqX0cBI.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-B90XRybz.css">
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene"></canvas>
+      <div id="labels"></div>
+      <div id="cons-overlay" aria-label="Construction signs"></div>
+      <div id="toast" role="status" aria-live="polite" hidden></div>
+
+      <header id="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M7 24V13l5-4 5 4v11zM19 24V8h6v16z" /></svg></div>
+          <div>
+            <h1>Open Brookline</h1>
+            <p class="tagline">Brookline, Massachusetts — block by block</p>
+          </div>
+        </div>
+        <div class="search">
+          <input id="search-input" type="search" placeholder="Search addresses, streets, landmarks or parking…" autocomplete="off" spellcheck="false" aria-label="Search Brookline" />
+          <ol id="search-results" role="listbox" hidden></ol>
+        </div>
+        <nav class="modes" role="tablist" aria-label="View mode">
+          <button data-mode="atlas" class="active" title="3D Atlas: orbit, pan, tilt. Tap again to reset the view (1)">Atlas</button>
+          <button data-mode="walk" title="Street-level walk: WASD or arrows, drag to look (2)">Walk</button>
+          <button data-mode="bike" title="Bike: ride Brookline's streets and bike lanes (4)">Bike</button>
+          <button data-mode="drive" title="Drive: a car on the street network (5)">Drive</button>
+          <button data-mode="jet" title="Jet pack: fly over and land on roofs (6)">Jet pack</button>
+          <button data-mode="xray" title="X-ray: emphasise parcels, transit, trees and provenance (3)">X-ray</button>
+        </nav>
+        <button id="layers-toggle" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M2 7 12 2 22 7 12 12Z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg><span>Layers</span></button>
+      </header>
+      <div id="touch-controls">
+        <canvas id="mini" width="256" height="208" aria-label="Nearby streets and buildings, north up"></canvas>
+        <div id="look-hint">Drag anywhere to look around</div>
+        <div id="stick" role="group" aria-label="Movement joystick">
+          <svg viewBox="0 0 100 100"><path d="M46 10l4-4 4 4M46 90l4 4 4-4M10 46l-4 4 4 4M90 46l4 4-4 4"/></svg>
+          <div id="knob"></div>
+        </div>
+        <div id="lift">
+          <button data-action="bike" id="hop">Hop</button>
+          <button data-action="bike" data-key="ShiftLeft">Sprint</button>
+          <button data-action="drive" data-key="Brake">Brake / Reverse</button>
+          <button data-action="jet" data-key="Space">↑ Up</button><button data-action="jet" data-key="KeyQ">↓ Down</button></div>
+        <nav id="travel" aria-label="Travel mode">
+          <button data-mode="walk"><svg viewBox="0 0 24 24"><circle cx="14" cy="4" r="2"/><path d="m5 14 2-5 5-2 4 5 4 1M12 7l-2 7 5 3 2 5M10 14l-2 5-4 3"/></svg>Walk</button>
+          <button data-mode="bike"><svg viewBox="0 0 24 24"><circle cx="5" cy="16" r="4"/><circle cx="19" cy="16" r="4"/><path d="m5 16 4-8 4 8H5m8 0 4-8H9L8 6M6 6h4m9 10L16 4h3"/></svg>Bike</button>
+          <button data-mode="drive"><svg viewBox="0 0 24 24"><path d="M4 10 6 5h12l2 5 2 2v6H2v-6l2-2h16M5 14h3m8 0h3M4 18v2m16-2v2"/></svg>Drive</button>
+          <button data-mode="jet"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="12" rx="3"/><rect x="14" y="4" width="6" height="12" rx="3"/><path d="M10 8h4m-4 5h4M7 19v3m10-3v3M4 18v1m16-1v1"/></svg>Jet pack</button>
+        </nav>
+      </div>
+
+      <nav id="rail" aria-label="Map panels">
+        <button data-panel="layers" aria-expanded="false" title="Layers"><svg viewBox="0 0 24 24"><path d="M2 7 12 2 22 7 12 12Z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg>Layers</button>
+        <button data-panel="colour" aria-expanded="false" title="Buildings look"><svg viewBox="0 0 24 24"><path d="M4 21V9l7-4v16M11 21V11h9v10M2 21h20M14 14h3m-3 3h3M7 12h1m-1 4h1"/></svg>Look</button>
+        <button data-panel="sun" aria-expanded="false" title="Date, time and shadow"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>Time</button>
+        <button data-panel="weather" aria-expanded="false" title="Weather, traffic and quality"><svg viewBox="0 0 24 24"><path d="M7 17a4 4 0 1 1 .8-7.9A5.5 5.5 0 0 1 18.4 11 3.2 3.2 0 0 1 18 17Z M8 20v1m4-1v1m4-1v1"/></svg>Weather</button>
+        <button data-panel="tour" aria-expanded="false" title="Tour"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.500C5 14.800 12 21 12 21Z"/><circle cx="12" cy="9.500" r="2.500"/></svg>Tour</button>
+      </nav>
+
+      <aside id="sidebar">
+        <section class="panel" id="panel-layers">
+          <h2>Layers</h2>
+          <div id="layer-list"></div>
+        </section>
+        <section class="panel" id="panel-colour">
+          <h2>Buildings look</h2>
+          <div class="seg" id="colour-modes">
+            <button data-colour="real" class="active" title="Data-informed facades and roofs (estimated from public records)">Realistic</button>
+            <button data-colour="use">Use</button>
+            <button data-colour="provenance">Source</button>
+            <button data-colour="age">Age</button>
+            <button data-colour="height">Height</button>
+          </div>
+          <div id="legend"></div>
+        </section>
+        <section class="panel" id="panel-sun">
+          <h2>Date, time &amp; shadow</h2>
+          <div class="seg" id="season">
+            <button data-season="summer">Jun 21</button>
+            <button data-season="equinox" class="active">Equinox</button>
+            <button data-season="winter">Dec 21</button>
+          </div>
+          <div class="selects">
+            <select id="month" aria-label="Month"></select>
+            <select id="dow" aria-label="Day of week"></select>
+          </div>
+          <label class="slider">
+            <input id="time" type="range" min="0" max="1435" step="5" value="990" aria-label="Time of day" />
+            <span id="time-label">4:30 pm</span>
+          </label>
+          <p class="fine" id="sun-readout"></p>
+          <label class="check"><input type="checkbox" id="shadows" checked /> Cast shadows</label>
+          <p class="fine" id="shadow-note" hidden>Shadow study assumes a clear sky. <a href="#" id="shadow-clear">Use clear weather</a></p>
+        </section>
+        <section class="panel collapsed" id="panel-weather">
+          <h2>Conditions <span class="psum"><span id="weather-sum">Clear</span> · <span id="traffic-sum"></span></span></h2>
+          <div class="seg" id="weather">
+            <button data-weather="clear" class="active">Clear</button>
+            <button data-weather="overcast">Cloudy</button>
+            <button data-weather="fog">Fog</button>
+            <button data-weather="rain">Rain</button>
+            <button data-weather="snow">Snow</button>
+          </div>
+          <p class="fine" id="weather-readout"></p>
+          <div class="row-label">Traffic</div><label class="check"><input type="checkbox" id="traffic-on" checked /> Show simulated traffic</label>
+          <div id="traffic-readout" class="fine"></div>
+          <div class="row-label">Quality</div>
+          <div class="seg" id="quality">
+            <button data-quality="low">Low</button>
+            <button data-quality="medium">Medium</button>
+            <button data-quality="high" class="active">High</button>
+          </div>
+        </section>
+        <section class="panel" id="panel-tour">
+          <h2>Tour</h2>
+          <ol id="tour-list"></ol>
+        </section>
+      </aside>
+
+      <aside id="inspector" hidden>
+        <button class="close" id="inspector-close" aria-label="Close inspector">×</button>
+        <div id="inspector-body"></div>
+      </aside>
+
+      <div id="walk-help" class="help" hidden></div>
+      <div id="ride-help" class="help" hidden></div>
+      <div id="ride-hud" hidden></div>
+
+      <footer id="statusbar">
+        <span id="status-coords">—</span>
+        <span id="status-sources">Data: Town of Brookline GIS · MassGIS · © OpenStreetMap contributors (ODbL) · MBTA · MassDOT · USGS 3DEP via AWS Terrain Tiles</span>
+        <a href="#" id="about-link">About &amp; sources</a>
+      </footer>
+
+      <div id="modal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true">
+          <button class="close" id="modal-close" aria-label="Close">×</button>
+          <div id="modal-body"></div>
+        </div>
+      </div>
+
+      <section id="refine-status" aria-label="Town details" hidden>
+        <div class="load-row"><span id="refine-title" role="status"></span><span id="refine-percent"></span></div>
+        <div class="bar" role="progressbar" aria-label="Town details" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="refine-bar"></div></div>
+        <ol id="milestones"><li>Streets</li><li>Buildings</li><li>Trees</li><li>Details</li></ol>
+        <div id="refine-actions" hidden>
+          <button id="retry-refinement">Retry</button><button id="dismiss-refinement">Dismiss</button>
+        </div>
+      </section>
+      <div id="loading">
+        <div class="loading-card">
+          <h1>Open Brookline</h1>
+          <div class="load-row"><span id="loading-text" role="status">Loading town layout…</span><span id="loading-percent">0%</span></div>
+          <div class="bar" role="progressbar" aria-label="Town layout" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="loading-bar"></div></div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

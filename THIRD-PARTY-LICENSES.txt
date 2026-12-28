@@ -1,0 +1,87 @@
+Rider animation, bicycle and jetpack adapted from Jetpack City
+https://github.com/dannomayernotabot/jetpack-city
+MIT License
+
+Copyright (c) 2026 dannomayernotabot
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Microsoft Rocketbox rider (rider.bin and m006.webp)
+From the Microsoft Rocketbox avatar library, https://github.com/microsoft/Microsoft-Rocketbox, made smaller and merged for this game.
+
+MIT License
+
+Copyright (c) 2020 Microsoft
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Wikimedia Commons · Harvard Street frontage pilot
+
+textures/photos/bv_harvard_brick_ccby3.jpg
+Washington and Harvard Streets, Brookline Village MA
+John Phelan (2010-06-04)
+https://commons.wikimedia.org/wiki/File:Washington_and_Harvard_Streets,_Brookline_Village_MA.jpg
+CC BY 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+Cropped to the Harvard Street red-brick corner building facade and resized for WebGL texture use by Open Brookline.
+Additional in-scene cropping and perspective adjustment for illustrated facade panels.
+
+textures/photos/bv_harvard_storefront_ccby3.jpg
+Washington and Harvard Streets, Brookline Village MA
+John Phelan (2010-06-04)
+https://commons.wikimedia.org/wiki/File:Washington_and_Harvard_Streets,_Brookline_Village_MA.jpg
+CC BY 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+Cropped to the ground-floor wood and dark-trim storefronts along Harvard Street and resized by Open Brookline.
+Additional in-scene cropping and perspective adjustment for illustrated facade panels.
+
+textures/photos/cc_ss_pierce_ccbysa3.jpg
+Intersection of Harvard and Beacon Streets, Coolidge Corner, Brookline, MA
+Ddogas (2014-01-13)
+https://commons.wikimedia.org/wiki/File:Intersection_of_Harvard_and_Beacon_Streets,_Coolidge_Corner,_Brookline,_MA.JPG
+CC BY-SA 3.0 Unported
+https://creativecommons.org/licenses/by-sa/3.0/
+Cropped to the S.S. Pierce Building Tudor facade and ground-floor awnings and resized by Open Brookline. Adapted texture shared under CC BY-SA 3.0.
+Additional in-scene cropping and perspective adjustment for illustrated facade panels.
+
+textures/photos/cc_theatre_marquee_cc0.jpg
+Coolidge Corner Theatre Marquee
+Arisdoga (2024)
+https://commons.wikimedia.org/wiki/File:Coolidge_Corner_Theatre_Marquee.jpg
+CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+Cropped to the Coolidge Corner Theatre Art Deco blade sign and marquee and resized by Open Brookline.
+Additional in-scene cropping and perspective adjustment for illustrated facade panels.
+

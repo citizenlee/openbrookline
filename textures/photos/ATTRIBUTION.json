@@ -1,0 +1,42 @@
+[
+  {
+    "texture": "textures/photos/bv_harvard_brick_ccby3.jpg",
+    "source_title": "Washington and Harvard Streets, Brookline Village MA",
+    "author": "John Phelan",
+    "date": "2010-06-04",
+    "license": "CC BY 3.0 Unported",
+    "license_url": "https://creativecommons.org/licenses/by/3.0/",
+    "source_url": "https://commons.wikimedia.org/wiki/File:Washington_and_Harvard_Streets,_Brookline_Village_MA.jpg",
+    "modifications": "Cropped to the Harvard Street red-brick corner building facade and resized for WebGL texture use by Open Brookline."
+  },
+  {
+    "texture": "textures/photos/bv_harvard_storefront_ccby3.jpg",
+    "source_title": "Washington and Harvard Streets, Brookline Village MA",
+    "author": "John Phelan",
+    "date": "2010-06-04",
+    "license": "CC BY 3.0 Unported",
+    "license_url": "https://creativecommons.org/licenses/by/3.0/",
+    "source_url": "https://commons.wikimedia.org/wiki/File:Washington_and_Harvard_Streets,_Brookline_Village_MA.jpg",
+    "modifications": "Cropped to the ground-floor wood and dark-trim storefronts along Harvard Street and resized by Open Brookline."
+  },
+  {
+    "texture": "textures/photos/cc_ss_pierce_ccbysa3.jpg",
+    "source_title": "Intersection of Harvard and Beacon Streets, Coolidge Corner, Brookline, MA",
+    "author": "Ddogas",
+    "date": "2014-01-13",
+    "license": "CC BY-SA 3.0 Unported",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "source_url": "https://commons.wikimedia.org/wiki/File:Intersection_of_Harvard_and_Beacon_Streets,_Coolidge_Corner,_Brookline,_MA.JPG",
+    "modifications": "Cropped to the S.S. Pierce Building Tudor facade and ground-floor awnings and resized by Open Brookline. Adapted texture shared under CC BY-SA 3.0."
+  },
+  {
+    "texture": "textures/photos/cc_theatre_marquee_cc0.jpg",
+    "source_title": "Coolidge Corner Theatre Marquee",
+    "author": "Arisdoga",
+    "date": "2024",
+    "license": "CC0 1.0 Universal",
+    "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "source_url": "https://commons.wikimedia.org/wiki/File:Coolidge_Corner_Theatre_Marquee.jpg",
+    "modifications": "Cropped to the Coolidge Corner Theatre Art Deco blade sign and marquee and resized by Open Brookline."
+  }
+]
