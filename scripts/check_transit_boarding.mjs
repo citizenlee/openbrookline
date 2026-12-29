@@ -277,7 +277,7 @@ function checkExchange(r, run, runIndex, stopIndex) {
       const before = previous.get(p.key);
       if (before) {
         const dx = p.x - before.x, dz = p.z - before.z, moved = Math.hypot(dx, dz);
-        assert(moved < 2.05 * STEP + 1e-6, 'rider jumped');
+        assert(moved < 1.2 * STEP + 1e-6, 'rider jumped or hurried');
         assert(Math.abs(p.y - before.y) < .09, 'rider dropped or popped up');
         const bend = Math.abs(Math.atan2(Math.sin(p.yaw - before.yaw), Math.cos(p.yaw - before.yaw)));
         stats.maxTurn = Math.max(stats.maxTurn, bend);

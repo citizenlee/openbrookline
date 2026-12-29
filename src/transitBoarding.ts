@@ -62,13 +62,13 @@ const TROLLEY = {
   platform: .50, edge: 1.93,
   /** the queue and the way out run along the platform; beside a station building the way out is the gap next to the train */
   queue: 2.35, exit: 2.3, gap: 1.56,
-  speed: 1.3, walkOff: 7, start: 1.05, stagger: 1.15,
+  speed: 1.1, walkOff: 7, start: 1.05, stagger: 1.35,
 };
 const BUS = {
   sill: BUS_DOORS.sill, skin: 1.30, step: 1.72,
   /** streets are drawn 0.30 m above the terrain, sidewalks about 0.10 m above that */
   road: .30, curb: .06, scan: 7, inset: .45, fallback: 3,
-  speed: 1.4, hurry: 2, walkOff: 6.3, start: 1.05, stagger: .5,
+  speed: 1.1, walkOff: 6.3, start: 1.05, stagger: .5,
 };
 const INSIDE = .62;
 /** queue spacing along the platform */
@@ -298,15 +298,14 @@ export class TransitBoarding {
       const door = at(matrix, side, layout.skin, zLocal);
       const first = board ? 0 : x.length - 1;
       const wait = Math.atan2(door.x - x[first], door.z - z[first]);
-      let speed = layout.speed, start = layout.start + ordinal * layout.stagger;
+      const speed = layout.speed;
+      let start = layout.start + ordinal * layout.stagger;
       if (!trolley && board) {
-        // Buses stop for six seconds. Where the curb is beyond a parking lane, the whole queue sets off
-        // sooner and walks faster, so that its last rider is aboard before the doors close.
+        // Buses stop for six seconds. Where the curb is beyond a parking lane, the queue sets off as the bus
+        // pulls in (a negative start), so its last rider is aboard before the doors close without hurrying.
         const last = lane - INSIDE + SLOT * (boarding - 1);
         const time = dwellOf(vehicle.route) - 1.1 - layout.stagger * (boarding - 1);
-        const begin = Math.max(.2, Math.min(layout.start, time - last / speed));
-        speed = Math.min(BUS.hurry, Math.max(speed, last / (time - begin)));
-        start = begin + ordinal * layout.stagger;
+        start = Math.min(layout.start, time - last / speed) + ordinal * layout.stagger;
       }
       const plan: RiderPlan = { role, ordinal, seed, key: `${key}:${role}:${ordinal}`, ...riderLook(seed), x, z, out, cum, floor: [],
         sill: at(matrix, side, INSIDE, zLocal).y, skin: layout.skin, step: layout.step, start, speed, wait };

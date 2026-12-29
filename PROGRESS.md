@@ -223,6 +223,7 @@ The local scene copy loads six illustrative Rocketbox poses and four street prop
 - Extracted shared GLB normalization into `src/vehicleModel.ts`; trolley loading now swaps `Section`, `Joint` and child `DoorLeaf`, and Route 66 loads `BusBody`, `FrontDoorLeaf` and `RearDoorLeaf`, keeping procedural fallbacks until validation succeeds.
 - Added deterministic timetable-driven door timing, curbside trolley leaf instancing and front/rear bus leaf instancing. Trolley sections emit both doorways with the platform side selected per leading/trailing section; buses always open on curbside `-X`.
 - Added one merged instanced articulated passenger mesh with vertex-coloured body parts, shader-driven hip and shoulder gait and one shared contact-shadow batch. Boarding approaches the front door and alighting leaves the rear door; scheduled state is derived from absolute simulation time.
+- Riders now walk at 1.1 m/s, and bus queues set off as the bus pulls in.
 - Added `scripts/check_transit_boarding.mjs` and included it with both GLB checks in `npm run verify`.
 - Fixed normal camera visibility, travel-right platform selection, independent section transforms, graded sill heights, rider transitions and GLB material cleanup. Live C and 66 exchanges follow each vehicle’s reported stop state.
 - Expanded boarding checks to cover both Coolidge directions, elevated slopes, distinct section poses, gait attributes and simulated live reports without scheduled runs.
