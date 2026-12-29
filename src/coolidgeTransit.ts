@@ -77,16 +77,19 @@ export function coolidgeTransit(world:World,ground:(x:number,y:number)=>number,r
       shapes.push([m.premultiply(frame),c]);
     };
     const beam=0x9b613d,trim=0xedd2a0,base=0x16504a;
+    const trimSide=cx===1544.7;
     for(const side of [-1,1]){
-      local(0,3.93,side*1.11,13.3,.175,2.49,0x9e402b,side*.38);
-      local(0,3.39,side*2.26,13.36,.23,.14,beam);
+      // Trim the track side of the inbound canopy clear of the trolley envelope.
+      const cut=trimSide&&side===-1;
+      local(0,cut?4.043:3.93,cut?-.827:side*1.11,13.3,.175,cut?1.88:2.49,0x9e402b,side*.38);
+      local(0,cut?3.64:3.39,cut?-1.63:side*2.26,13.36,.23,.14,beam);
       local(0,1.05,side*1.58,10.9,1.28,.14,base);
       local(0,2.38,side*1.58,10.9,1.38,.1,0x243c43);
       for(const y of [1.67,2.43,3.09])local(0,y,side*1.65,10.91,.076,.12,trim);
       for(let j=-8;j<=8;j++)local(j*.654,2.36,side*1.65,.073,1.46,.11,trim);
-      for(let j=-24;j<=24;j++)local(j*.272,4.04,side*1.11,.043,.05,2.46,0xb75939,side*.38);
+      for(let j=-24;j<=24;j++)local(j*.272,cut?4.153:4.04,cut?-.827:side*1.11,.043,.05,cut?1.85:2.46,0xb75939,side*.38);
       local(5.68*side,1.82,0,.23,3.28,.23,beam);
-      local(5.68*side,3.4,0,.25,.22,4.5,beam);
+      local(5.68*side,3.4,trimSide?.275:0,.25,.22,trimSide?3.95:4.5,beam);
       local(5.6*side,1.24,0,.12,1.6,3.12,base);
       local(5.6*side,2.56,0,.12,1.06,3.12,0x253d45);
       for(let j=-3;j<=3;j++)local(5.68*side,2.55,j*.49,.1,1.15,.07,trim);

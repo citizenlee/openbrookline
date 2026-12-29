@@ -1,0 +1,334 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { progress, pointAt, trainOverlap, type Route } from './timetable';
+import { ENV } from './env';
+import { carContact, contactPlane } from './contact';
+import { mergeGeos } from './ride';
+
+// Illustrative MBTA Green Line C/D trolleys: one articulated two-section car per
+// train, placed from the baked timetable. Geometry, livery, 2.30 m width and
+// 12 s dwell are illustrative (see BASELINE.md).
+type Ground = (x: number, y: number) => number;
+
+export interface TrainBox { x: number; y: number; hx: number; hy: number; half: number; speed: number }
+
+const CAP_TRAINS = 24;
+const CAP_SECTIONS = CAP_TRAINS * 2;
+const CENTRE_OFFSET = 12.8; // train centre sits this far behind the stop reference
+const TRUCK = 7.4; // articulation joint to each outer truck
+const HALF = 11.3;
+
+const SILVER = 0xc3c8ca, GREEN = 0x00843d, GLASS = 0x14232c, ROOF = 0x8f979a, EQUIP = 0x747c80;
+const DARK = 0x1b1d1e, DOOR = 0x2a3a42, SEAM = 0xd5d9da, SKIRT = 0x2b2f31, WIND = 0x0f1b22;
+const BELLOWS_A = 0x26292b, BELLOWS_B = 0x34383a, PANTO = 0x33383a;
+
+interface Part { g: THREE.BufferGeometry; color: number; glow?: number }
+
+function box(w: number, h: number, d: number, x: number, y: number, z: number, color: number, glow = 0): Part {
+  return { g: new THREE.BoxGeometry(w, h, d).translate(x, y, z), color, glow };
+}
+
+function wheel(x: number, z: number): Part {
+  return { g: new THREE.CylinderGeometry(.33, .33, .2, 12).rotateZ(Math.PI / 2).translate(x, .33, z), color: DARK };
+}
+
+function bar(a: THREE.Vector3, b: THREE.Vector3, thick: number, color: number): Part {
+  const d = b.clone().sub(a), len = d.length();
+  const g = new THREE.BoxGeometry(thick, len, thick);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()));
+  g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+  return { g, color };
+}
+
+function noseGeo() {
+  // 5-point side profile extruded in x, narrowing to 1.90 m at the nose tip.
+  const shape = new THREE.Shape();
+  shape.moveTo(10.70, .35); shape.lineTo(11.10, .35); shape.lineTo(11.10, 1.45);
+  shape.lineTo(10.95, 2.45); shape.lineTo(10.70, 2.87); shape.closePath();
+  const g = new THREE.ExtrudeGeometry(shape, { depth: 2.28, bevelEnabled: false, steps: 1 });
+  g.rotateY(-Math.PI / 2);
+  g.translate(1.14, 0, 0);
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const z = p.getZ(i);
+    if (z > 10.70) p.setX(i, p.getX(i) * (1 - (1 - 1.90 / 2.28) * (z - 10.70) / .40));
+  }
+  p.needsUpdate = true;
+  g.computeVertexNormals();
+  return g;
+}
+
+function mergeParts(parts: Part[]) {
+  const pos: number[] = [], nor: number[] = [], col: number[] = [], glow: number[] = [];
+  const c = new THREE.Color();
+  for (const part of parts) {
+    const ng = part.g.index ? part.g.toNonIndexed() : part.g;
+    const P = ng.getAttribute('position'), N = ng.getAttribute('normal');
+    c.setHex(part.color);
+    for (let i = 0; i < P.count; i++) {
+      pos.push(P.getX(i), P.getY(i), P.getZ(i));
+      nor.push(N.getX(i), N.getY(i), N.getZ(i));
+      col.push(c.r, c.g, c.b);
+      glow.push(part.glow ?? 0);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aGlow', new THREE.Float32BufferAttribute(glow, 1));
+  return g;
+}
+
+function sectionGeo() {
+  const parts: Part[] = [
+    box(2.28, .95, 10.30, 0, .825, 5.55, SILVER), // lower body y .35–1.30
+    box(2.30, .30, 10.32, 0, 1.27, 5.56, GREEN), // green stripe y 1.12–1.42
+    box(2.24, 1.05, 10.20, 0, 1.945, 5.50, GLASS, 1), // window band y 1.42–2.47
+    box(2.28, .40, 10.25, 0, 2.67, 5.525, SILVER), // upper body y 2.47–2.87
+    box(2.30, .09, 10.25, 0, 2.545, 5.525, GREEN), // upper green line y 2.50–2.59
+    box(2.05, .18, 9.95, 0, 2.96, 5.425, ROOF), // roof y 2.87–3.05
+    box(1.45, .26, 3.2, 0, 3.18, 6.2, EQUIP), // roof equipment y 3.05–3.31
+    { g: noseGeo(), color: SILVER },
+    { g: new THREE.BoxGeometry(1.75, 1.0, .03).rotateX(-Math.atan(.15)).translate(0, 1.953, 11.045), color: WIND, glow: .35 },
+    box(1.92, .30, .04, 0, 1.27, 11.11, GREEN), // nose stripe
+    box(2.10, .25, 9.7, 0, .245, 5.65, SKIRT), // skirt y .12–.37
+    box(.30, .18, .20, 0, .50, 11.20, DARK), // coupler
+  ];
+  // pillars, doors and door seams on both sides
+  for (const s of [-1, 1]) {
+    for (const z of [.9, 4.2, 5.6, 7.0, 10.3]) parts.push(box(.03, 1.05, .09, s * 1.13, 1.945, z, SILVER));
+    for (const z of [2.6, 8.9]) {
+      parts.push(box(.02, 2.02, 1.25, s * 1.138, 1.41, z, DOOR, .6));
+      parts.push(box(.02, 2.02, .04, s * 1.14, 1.41, z, SEAM));
+    }
+  }
+  for (const z of [6.5, 8.3]) for (const x of [-.72, .72]) parts.push(wheel(x, z));
+  return mergeParts(parts);
+}
+
+function jointGeo() {
+  const parts: Part[] = [];
+  for (let i = 0; i < 5; i++) {
+    const w = i % 2 === 0 ? 2.12 : 2.00;
+    parts.push(box(w, 2.45, .22, 0, 1.675, -.44 + i * .22, i % 2 === 0 ? BELLOWS_A : BELLOWS_B));
+  }
+  for (const z of [-.85, .85]) for (const x of [-.72, .72]) parts.push(wheel(x, z));
+  // pantograph: base, two lower arms, two upper arms, head bar (top at y 5.52)
+  parts.push(box(1.1, .10, 1.2, 0, 3.12, 0, PANTO));
+  for (const x of [-.45, .45]) {
+    const base = new THREE.Vector3(x, 3.17, .45), knee = new THREE.Vector3(x, 4.3, -.9), head = new THREE.Vector3(x, 5.495, 0);
+    parts.push(bar(base, knee, .05, PANTO), bar(knee, head, .05, PANTO));
+  }
+  parts.push(box(1.55, .05, .10, 0, 5.495, 0, PANTO));
+  return mergeParts(parts);
+}
+
+function signTexture() {
+  const c = document.createElement('canvas');
+  // Each row is 1024×144 (about 7.1:1), close to the side (7.7:1) and front
+  // (6.25:1) sign panels, so glyphs are not horizontally squashed.
+  const rowH = 144;
+  c.width = 1024; c.height = rowH * 4;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#0b0d0e'; ctx.fillRect(0, 0, c.width, c.height);
+  // Rows 2 and 3 are Green-D. rides.json has no headsigns and the D
+  // destination names are not verified against GTFS trip_headsign here.
+  const rows = ['C · Cleveland Circle', 'C · Government Center', '', ''];
+  ctx.fillStyle = '#ffb52e';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  rows.forEach((s, i) => {
+    if (!s) return;
+    let size = Math.floor(rowH * 0.82);
+    ctx.font = `bold ${size}px sans-serif`;
+    const w = ctx.measureText(s).width;
+    if (w > 1000) {
+      size = Math.floor(size * 1000 / w);
+      ctx.font = `bold ${size}px sans-serif`;
+    }
+    ctx.fillText(s, 512, i * rowH + rowH / 2, 1000);
+  });
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function signGeo() {
+  const parts = [
+    new THREE.PlaneGeometry(1.50, .24).rotateX(-Math.atan(.5952)).translate(0, 2.66, 10.84),
+    new THREE.PlaneGeometry(1.70, .22).rotateY(Math.PI / 2).translate(1.149, 2.68, 5.6),
+    new THREE.PlaneGeometry(1.70, .22).rotateY(-Math.PI / 2).translate(-1.149, 2.68, 5.6),
+  ];
+  return mergeGeometries(parts);
+}
+
+function lampGeo() {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const x of [-.72, .72]) parts.push(new THREE.CircleGeometry(.15, 12).translate(x, .92, 11.13));
+  parts.push(new THREE.BoxGeometry(.5, .07, .03).rotateX(-Math.atan(.5952)).translate(0, 2.80, 10.755));
+  return mergeGeos(parts);
+}
+
+export function trolleys(ground: Ground) {
+  const group = new THREE.Group();
+  group.name = 'trolleys';
+  const boxes: TrainBox[] = [];
+
+  const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .34, metalness: .25 });
+  bodyMat.onBeforeCompile = (sh) => {
+    sh.uniforms.uNight = ENV.uNight;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.,.80,.52)*vGlow*uNight*.85;');
+  };
+
+  const sections = new THREE.InstancedMesh(sectionGeo(), bodyMat, CAP_SECTIONS);
+  sections.count = 0; sections.frustumCulled = false; sections.castShadow = sections.receiveShadow = true;
+  sections.name = 'trolley-sections';
+
+  const joint = new THREE.InstancedMesh(jointGeo(), bodyMat, CAP_TRAINS);
+  joint.count = 0; joint.frustumCulled = false; joint.castShadow = joint.receiveShadow = true;
+  joint.name = 'trolley-joints';
+
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const lamps = new THREE.InstancedMesh(lampGeo(), lampMat, CAP_SECTIONS);
+  lamps.count = 0; lamps.frustumCulled = false;
+  lamps.name = 'trolley-lamps';
+
+  const signMat = new THREE.MeshBasicMaterial({ map: signTexture() });
+  signMat.onBeforeCompile = (sh) => {
+    sh.uniforms.uNight = ENV.uNight;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aRow;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvMapUv = vec2(uv.x,(uv.y+3.-aRow)/4.);');
+  };
+  const signs = new THREE.InstancedMesh(signGeo(), signMat, CAP_SECTIONS);
+  signs.count = 0; signs.frustumCulled = false;
+  signs.name = 'trolley-signs';
+  const signRow = new THREE.InstancedBufferAttribute(new Float32Array(CAP_SECTIONS), 1);
+  signs.geometry.setAttribute('aRow', signRow);
+
+  const contact = new THREE.InstancedMesh(contactPlane(2.5, 10.8, .02).translate(0, 0, 5.6), carContact(), CAP_SECTIONS);
+  contact.instanceMatrix = sections.instanceMatrix;
+  contact.count = 0; contact.frustumCulled = false;
+  contact.name = 'trolley-contact';
+
+  group.add(sections, joint, lamps, signs, contact);
+
+  const UP = new THREE.Vector3(0, 1, 0);
+  const zAxis = new THREE.Vector3(), xAxis = new THREE.Vector3(), yAxis = new THREE.Vector3();
+  const J = new THREE.Vector3(), F = new THREE.Vector3(), R = new THREE.Vector3();
+  const m4 = new THREE.Matrix4();
+  const frontCol = new THREE.Color(1, .94, .78), rearCol = new THREE.Color(.75, .012, .008);
+  let nSec = 0, nJoint = 0;
+
+  const lift = (x: number, y: number, out: THREE.Vector3) => out.set(x, ground(x, y) + .36, -y);
+  const basis = (origin: THREE.Vector3, dx: number, dy: number, dz: number, out: THREE.Matrix4) => {
+    zAxis.set(dx, dy, dz).normalize();
+    xAxis.crossVectors(UP, zAxis).normalize();
+    yAxis.crossVectors(zAxis, xAxis);
+    out.makeBasis(xAxis, yAxis, zAxis).setPosition(origin);
+  };
+
+  function begin() {
+    nSec = 0; nJoint = 0; boxes.length = 0;
+  }
+
+  function placeAt(r: Route, centre: number, row: number, hidden: boolean, speed: number) {
+    const c = centre;
+    const [jx, jy] = pointAt(r, c), [fx, fy] = pointAt(r, c + TRUCK), [rx, ry] = pointAt(r, c - TRUCK);
+    lift(jx, jy, J); lift(fx, fy, F); lift(rx, ry, R);
+    const hx = fx - rx, hy = fy - ry, hl = Math.hypot(hx, hy) || 1;
+    const box: TrainBox = { x: jx, y: jy, hx: hx / hl, hy: hy / hl, half: HALF, speed };
+    // At a terminal the baked path ends at the stop point, so a train's rear is
+    // extrapolated onto the opposing track. Suppress the later train rather than
+    // draw two cars clipping; the arriving train stays visible.
+    if (boxes.some(b => trainOverlap(b, box))) return;
+    boxes.push(box);
+    if (hidden || nSec + 2 > CAP_SECTIONS || nJoint >= CAP_TRAINS) return;
+    // front section: origin J, +z towards F; rear section: origin J, +z towards R
+    basis(J, F.x - J.x, F.y - J.y, F.z - J.z, m4);
+    sections.setMatrixAt(nSec, m4);
+    lamps.setMatrixAt(nSec, m4); lamps.setColorAt(nSec, frontCol);
+    signs.setMatrixAt(nSec, m4); signRow.setX(nSec, row);
+    nSec++;
+    basis(J, R.x - J.x, R.y - J.y, R.z - J.z, m4);
+    sections.setMatrixAt(nSec, m4);
+    lamps.setMatrixAt(nSec, m4); lamps.setColorAt(nSec, rearCol);
+    signs.setMatrixAt(nSec, m4); signRow.setX(nSec, row);
+    nSec++;
+    // joint unit: origin J, +z along F-R
+    basis(J, F.x - R.x, F.y - R.y, F.z - R.z, m4);
+    joint.setMatrixAt(nJoint++, m4);
+  }
+
+  function place(r: Route, run: number[], now: number, hidden: boolean) {
+    const d = progress(r, run, now).d;
+    const inbound = r.path[r.path.length - 1][0] > r.path[0][0];
+    const row = (r.line === 'Green-D' ? 2 : 0) + (inbound ? 1 : 0);
+    const speed = progress(r, run, now + .5).d - progress(r, run, now - .5).d;
+    placeAt(r, d - CENTRE_OFFSET, row, hidden, speed);
+  }
+
+  /**
+   * Place a live train centred on its reported distance along the route path.
+   * The timetable distance is a stop reference (shifted back by CENTRE_OFFSET),
+   * but a live GPS position is the vehicle itself. `sign` is +1 when travelling
+   * along increasing path distance and -1 when reversed.
+   */
+  function placeLive(r: Route, d: number, row: number, sign: number, hidden: boolean, speed: number) {
+    // A reversed vehicle still has its nose towards increasing path distance in
+    // the model; mirror the heading by placing the centre and flipping the
+    // forward direction through the row. The model's +z runs along the path
+    // tangent, so a reversed train is drawn with its nose at d - HALF.
+    if (sign < 0) {
+      // pointAt extrapolates; centre the car on d with the nose towards d - HALF
+      placeAtReversed(r, d, row, hidden, speed);
+      return;
+    }
+    placeAt(r, d, row, hidden, speed);
+  }
+
+  function placeAtReversed(r: Route, centre: number, row: number, hidden: boolean, speed: number) {
+    const c = Math.max(0, centre);
+    const [jx, jy] = pointAt(r, c), [fx, fy] = pointAt(r, c - TRUCK), [rx, ry] = pointAt(r, c + TRUCK);
+    lift(jx, jy, J); lift(fx, fy, F); lift(rx, ry, R);
+    const hx = fx - rx, hy = fy - ry, hl = Math.hypot(hx, hy) || 1;
+    const box: TrainBox = { x: jx, y: jy, hx: hx / hl, hy: hy / hl, half: HALF, speed };
+    if (boxes.some(b => trainOverlap(b, box))) return;
+    boxes.push(box);
+    if (hidden || nSec + 2 > CAP_SECTIONS || nJoint >= CAP_TRAINS) return;
+    basis(J, F.x - J.x, F.y - J.y, F.z - J.z, m4);
+    sections.setMatrixAt(nSec, m4);
+    lamps.setMatrixAt(nSec, m4); lamps.setColorAt(nSec, frontCol);
+    signs.setMatrixAt(nSec, m4); signRow.setX(nSec, row);
+    nSec++;
+    basis(J, R.x - J.x, R.y - J.y, R.z - J.z, m4);
+    sections.setMatrixAt(nSec, m4);
+    lamps.setMatrixAt(nSec, m4); lamps.setColorAt(nSec, rearCol);
+    signs.setMatrixAt(nSec, m4); signRow.setX(nSec, row);
+    nSec++;
+    basis(J, F.x - R.x, F.y - R.y, F.z - R.z, m4);
+    joint.setMatrixAt(nJoint++, m4);
+  }
+
+  function end() {
+    sections.count = lamps.count = signs.count = contact.count = nSec;
+    joint.count = nJoint;
+    sections.instanceMatrix.needsUpdate = true;
+    joint.instanceMatrix.needsUpdate = true;
+    lamps.instanceMatrix.needsUpdate = true;
+    signs.instanceMatrix.needsUpdate = true;
+    if (lamps.instanceColor) lamps.instanceColor.needsUpdate = true;
+    signRow.needsUpdate = true;
+    const on = ENV.uNight.value > .35 || ENV.uWet.value > .3 || ENV.uSnow.value > .3;
+    lampMat.color.setScalar(on ? 3 : .95);
+    signMat.color.setScalar(1 + .5 * ENV.uNight.value);
+  }
+
+  return { group, boxes, begin, place, placeAt, placeLive, end };
+}

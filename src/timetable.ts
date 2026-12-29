@@ -13,6 +13,10 @@ function chain(r:Route){
   }
   return a;
 }
+/** Dwell at each stop in seconds: 12 s for light rail, 6 s for buses. Illustrative. */
+export const dwellOf=(r:Route)=>r.line==='66'?6:12;
+/** Total length of the route path in metres. */
+export const pathLength=(r:Route)=>chain(r)[r.path.length-1];
 // Some minute-rounded bus times tie. Interpolate intermediate stops inside the published interval.
 const offsets=new WeakMap<number[][],number[]>();
 export function times(r:Route,run:number[]){
@@ -38,21 +42,63 @@ export function nextRun(r:Route,i:number,day:number,sec:number){
   }
   return chosen;
 }
-export function position(r:Route,run:number[],seconds:number){
-  const t=times(r,run),elapsed=seconds-run[0],last=t.length-1;
-  let i=0;while(i<last&&elapsed>=t[i+1]-6)i++;
+/** Timetable progress: distance along the path `d` at the stop reference, stop index `i`, dwell seconds and last index. */
+export function progress(r:Route,run:number[],seconds:number){
+  const t=times(r,run),elapsed=seconds-run[0],last=t.length-1,dwellSec=dwellOf(r);
+  let i=0;while(i<last&&elapsed>=t[i+1]-dwellSec)i++;
   const dwell=t[i]-elapsed;
-  const f=i===last?0:Math.max(0,Math.min(1,-dwell/Math.max(1,t[i+1]-6-t[i])));
+  const f=i===last?0:Math.max(0,Math.min(1,-dwell/Math.max(1,t[i+1]-dwellSec-t[i])));
   const a=chain(r),start=a[r.indices[i]],end=a[r.indices[Math.min(last,i+1)]];
   const d=start+(end-start)*f*f*(3-2*f);
-  function at(m:number){
-    let k=1;
-    while(k<a.length-1&&a[k]<m)k++;
-    const u=Math.min(1,Math.max(0,(m-a[k-1])/Math.max(.001,a[k]-a[k-1])));
-    return r.path[k].map((v,j)=>r.path[k-1][j]*(1-u)+v*u);
+  return {d,i,dwell,last};
+}
+/** Point at distance `m` along the route path, extrapolating straight past either end. */
+export function pointAt(r:Route,m:number):[number,number]{
+  const a=chain(r),p=r.path,n=p.length;
+  if(m<=0){
+    const dx=p[1][0]-p[0][0],dy=p[1][1]-p[0][1],l=Math.hypot(dx,dy)||1;
+    return [p[0][0]+dx/l*m,p[0][1]+dy/l*m];
   }
-  const [ax,ay]=at(d-5),[bx,by]=at(d+5),[x,y]=at(d);
+  const len=a[n-1];
+  if(m>=len){
+    const dx=p[n-1][0]-p[n-2][0],dy=p[n-1][1]-p[n-2][1],l=Math.hypot(dx,dy)||1,e=m-len;
+    return [p[n-1][0]+dx/l*e,p[n-1][1]+dy/l*e];
+  }
+  let k=1;
+  while(k<n-1&&a[k]<m)k++;
+  const u=(m-a[k-1])/Math.max(.001,a[k]-a[k-1]);
+  return [p[k-1][0]+(p[k][0]-p[k-1][0])*u,p[k-1][1]+(p[k][1]-p[k-1][1])*u];
+}
+export function position(r:Route,run:number[],seconds:number){
+  const {d,i,dwell,last}=progress(r,run,seconds);
+  const [ax,ay]=pointAt(r,d-5),[bx,by]=pointAt(r,d+5),[x,y]=pointAt(r,d);
   const heading=Math.atan2(bx-ax,by-ay),offset=r.line==='66'?1.6:0;
+  const dwellSec=dwellOf(r);
   return {x:x+offset*Math.cos(heading),y:y-offset*Math.sin(heading),heading,i,dwell,last,
-    door:Math.max(0,Math.min(1,dwell,6-dwell))};
+    door:Math.max(0,Math.min(1,dwell,dwellSec-dwell))};
+}
+
+/** Oriented-box overlap test for two trolley envelopes (body + nose, both sections). */
+export interface TrainPose{x:number;y:number;hx:number;hy:number}
+function boxHit(ax:number,ay:number,ahx:number,ahy:number,al:number,aw:number,
+                bx:number,by:number,bhx:number,bhy:number,bl:number,bw:number){
+  const dx=bx-ax,dy=by-ay;
+  for(const [hx,hy] of [[ahx,ahy],[bhx,bhy]]){
+    const u=Math.abs(dx*hx+dy*hy),w=Math.abs(dy*hx-dx*hy);
+    const dot=Math.abs(ahx*hx+ahy*hy),cross=Math.abs(ahx*hy-ahy*hx);
+    if(u>=al+bl*dot+bw*cross)return false;
+    if(w>=aw+bl*cross+bw*dot)return false;
+  }
+  return true;
+}
+export function trainOverlap(a:TrainPose,b:TrainPose){
+  // body z .4–10.7 (half 5.15, half-width 1.15), nose z 10.7–11.1 (half .2, half-width .95)
+  for(const s of [1,-1])for(const [zc,hl,hw] of [[5.55,5.15,1.15],[10.9,.2,.95]]){
+    const ax=a.x+a.hx*s*zc,ay=a.y+a.hy*s*zc;
+    for(const t of [1,-1])for(const [zc2,hl2,hw2] of [[5.55,5.15,1.15],[10.9,.2,.95]]){
+      const bx=b.x+b.hx*t*zc2,by=b.y+b.hy*t*zc2;
+      if(boxHit(ax,ay,a.hx,a.hy,hl,hw,bx,by,b.hx,b.hy,hl2,hw2))return true;
+    }
+  }
+  return false;
 }

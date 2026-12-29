@@ -1,4 +1,4 @@
-import { position, times, type Service } from './timetable';
+import { position, times, dwellOf, type Service } from './timetable';
 // Simulated traffic: instanced cars that follow the directed street graph.
 // How many cars a street gets comes from MassDOT AADT (matched to OSM ways at
 // bake time) scaled by ESTIMATED hour-of-day, day-of-week and month profiles.
@@ -7,8 +7,11 @@ import * as THREE from 'three';
 import type { Road, TrafficData, TransitData } from './data';
 import type { RoadNet } from './roadnet';
 import { ENV } from './env';
-import { carLamps, carShapes, mergeGeos } from './ride';
+import { carLamps, carShapes } from './ride';
 import { carContact, contactPlane } from './contact';
+import { trolleys, type TrainBox } from './trolley';
+import { buses } from './bus';
+import type { LiveVehicle } from './liveTransit';
 
 type Ground = (x: number, y: number) => number;
 const SPEED: Record<string, number> = { motorway: 24, trunk: 18, trunk_link: 12, primary: 11, primary_link: 9, secondary: 11, secondary_link: 9, tertiary: 10, tertiary_link: 8, residential: 8.5, unclassified: 8.5, living_street: 5, service: 4.5 };
@@ -54,6 +57,8 @@ export class TrafficSim {
   private p = new THREE.Vector3();
   private spawnAcc = 0;
   lightsOn = false;
+  /** train boxes from the rail fleet, for yielding and overlap fallback */
+  trains: TrainBox[] = [];
 
   constructor(private net: RoadNet, private roads: Road[], private data: TrafficData | null, private ground: Ground, scene: THREE.Scene) {
     const E = net.edges.length;
@@ -292,6 +297,21 @@ export class TrafficSim {
             if (lat > -1.2 && lat < s.halfW + 0.5) gap = Math.min(gap, along - (this.player.car ? 9 : 4)); // leave room for the chase camera
           }
         }
+        if (this.trains.length) {
+          // yield to a crossing train: project the car into each train's frame
+          const [px, py, hx, hy] = this.net.edgePoint(a.e, a.d);
+          for (const t of this.trains) {
+            const dx = px - t.x, dy = py - t.y;
+            const u = dx * t.hx + dy * t.hy, w = dy * t.hx - dx * t.hy;
+            const du = hx * t.hx + hy * t.hy, dw = hy * t.hx - hx * t.hy;
+            if (Math.abs(dw) < .35 || Math.abs(w) < 3.6) continue;
+            if (dw * w > 0) continue; // moving away from the track
+            const tt = (Math.abs(w) - 3.6) / Math.abs(dw);
+            if (tt > 30) continue;
+            const uc = u + du * Math.abs(w) / Math.abs(dw);
+            if (uc > -t.half - 2 && uc < t.half + 2 + 3 * Math.max(0, t.speed)) gap = Math.min(gap, tt + 6);
+          }
+        }
         const vT = this.edgeSpeed[e] * (gap < 7 ? 0 : gap < 25 ? (gap - 7) / 18 : 1);
         a.v += THREE.MathUtils.clamp(vT - a.v, -6 * dt, 2.5 * dt);
         a.d += Math.max(0, a.v) * dt;
@@ -338,6 +358,17 @@ export class TrafficSim {
         })) {a.alive=false;continue;}
         nearby.push(a);
       }
+      if (this.trains.length) {
+        let hit = false;
+        for (const t of this.trains) {
+          const dx = x - t.x, dy = y - t.y;
+          const u = dx * t.hx + dy * t.hy, w = dy * t.hx - dx * t.hy;
+          const dot = Math.abs(hx * t.hx + hy * t.hy), cross = Math.abs(hy * t.hx - hx * t.hy);
+          const Eu = 2.3 * dot + .95 * cross, Ew = 2.3 * cross + .95 * dot;
+          if (Math.abs(w) < 1.15 + Ew && Math.abs(u) < t.half + Eu) { hit = true; break; }
+        }
+        if (hit) { a.alive = false; continue; }
+      }
       a.x = x; a.y = y; a.hx = hx; a.hy = hy;
       // streets are draped 0.3 m above the terrain; near the viewer rest the car on the drawn triangles
       const close = this.surface && this.player && Math.abs(x - cx) < 90 && Math.abs(y - cy) < 90;
@@ -373,102 +404,69 @@ export class TrafficSim {
   }
 }
 
-// Illustrative stopped transit vehicles. Match the stop to a mapped surface
-// track or bus route. These are scenery, independent of traffic counts and time.
-export function transitVehicles(data:TransitData, ground:Ground) {
+// Illustrative transit vehicles. Route 66 buses follow the baked timetable on
+// the right side of the road; Green Line C/D trolleys are animated from the
+// same timetable (see trolley.ts and bus.ts). Live MBTA positions are passed
+// into group.userData.schedule and replace the scheduled vehicles.
+export function transitVehicles(data:TransitData, ground:Ground, roads:Road[]=[]) {
   const group=new THREE.Group();
-  for(const rail of [true,false]){
-    const paths=rail ? data.rails.filter(r=>r.kind==='light_rail'&&!r.tunnel&&!r.bridge).map(r=>r.c)
-      : data.busRoutes.filter(r=>r.operator==='MBTA').flatMap(r=>r.segs);
-    const positions:THREE.Matrix4[]=[];
-    const stops=rail?data.stations:data.busStops;
-    for(const stop of stops){
-      if(stop.inTown===false || (rail && !stop.routes?.some(r=>r==='Green-C'||r==='Green-D'))) continue;
-      const {x,y}=stop;
-      if(positions.some(m=>Math.hypot(m.elements[12]-x,m.elements[14]+y)<(rail?800:590))) continue;
-      let best=rail?32:12, pose:THREE.Matrix4|undefined;
-      for(const path of paths) for(let i=2;i<path.length;i+=2){
-        const ax=path[i-2],ay=path[i-1],dx=path[i]-ax,dy=path[i+1]-ay,l=Math.hypot(dx,dy);
-        if(l<14) continue;
-        const t=THREE.MathUtils.clamp(((x-ax)*dx+(y-ay)*dy)/l,6,l-6);
-        let px=ax+t*dx/l, py=ay+t*dy/l;
-        const dist=Math.hypot(px-x,py-y);
-        if(dist>=best) continue;
-        best=dist;
-        const dir=rail||dy*(x-px)>dx*(y-py)?1:-1;
-        if(!rail){px+=dir*dy/l*1.75;py-=dir*dx/l*1.75;}
-        pose=new THREE.Matrix4().makeRotationY(Math.atan2(dir*dx,-dir*dy)).setPosition(px,ground(px,py)+(rail ? .35 : .3),-py);
-      }
-      if(pose) positions.push(pose);
-    }
-    const parts:THREE.BufferGeometry[]=[], colours:number[]=[];
-    const add=(g:THREE.BufferGeometry,hex:number)=>{
-      const c=new THREE.Color(hex);
-      parts.push(g);
-      for(let i=0;i<(g.index?.count??g.getAttribute('position').count);i++) colours.push(c.r,c.g,c.b);
-    };
-    const panel=(x:number,y:number,z:number,w:number,h:number,d:number,c:number,tilt=0)=>
-      add(new THREE.BoxGeometry(w,h,d).rotateX(tilt).translate(x,y,z),c);
-    const paint=rail?0x067249:0xf6b629, glass=0x132835, steel=0xb3b7b5, ivory=0xeeeadd;
-    panel(0,.86,0,2.46,1.03,11.7,ivory);
-    panel(0,1.24,0,2.5,.26,11.79,paint);
-    panel(0,1.99,0,2.42,1.26,11.12,glass);
-    panel(0,2.72,0,2.48,.32,11.28,rail?paint:ivory);
-    panel(0,3.01,-.7,1.88,.29,6,steel);
-    for(const s of [-1,1]){
-      panel(0,1.98,s*5.68,2.4,1.32,.11,glass,-s*.2);
-      panel(0,1.98,s*5.74,.055,1.26,.052,0x202426,-s*.2);
-      panel(0,2.5,s*5.66,1.45,.14,.04,0xffb547);
-      panel(s*1.12,2.74,5.64,.13,.065,.065,0xffac34);
-      panel(s*.9,.84,5.85,.47,.235,.055,0x3b4246);
-      panel(0,.48,s*5.89,2.46,.16,.22,0x222529);
-      panel(s*.9,.84,5.86,.38,.17,.048,0xffefd2);
-      panel(s*.98,.89,-5.86,.19,.34,.05,0xc72219);
-      for(let j=-5;j<=5;j++) panel(s*1.219,1.98,j*1.05,.048,1.27,.081,0x30393c);
-      for(const z of [-.52,4.72]) if(rail||s===-1){
-        panel(s*1.26,1.43,z,.052,2.27,1.04,glass);
-        panel(s*1.29,1.43,z,.024,2.27,.05,steel);
-      }
-      for(const z of [-3.66,3.32]){
-        add(new THREE.CylinderGeometry(.51,.51,.265,20).rotateZ(Math.PI/2).translate(s*1.15,.51,z),0x17191a);
-        add(new THREE.CylinderGeometry(.29,.29,.04,16).rotateZ(Math.PI/2).translate(s*1.29,.51,z),steel);
-      }
-    }
-    if(rail){
-      panel(0,3.745,1,.085,.085,2.01,0x36393a,.63);
-      panel(0,4.93,1,.085,.085,2.01,0x36393a,-.63);
-      panel(0,5.52,1.81,1.76,.06,.08,0x353637);
-    }
-    const geo=mergeGeos(parts);
-    geo.setAttribute('color',new THREE.Float32BufferAttribute(colours,3));
-    const fleet=new THREE.InstancedMesh(geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.32,metalness:.31}),Math.max(48,positions.length));
-    fleet.count=positions.length;
-    positions.forEach((m,i)=>fleet.setMatrixAt(i,m));
-    fleet.castShadow=fleet.receiveShadow=true;
-    fleet.name=rail?'illustrative-green-line':'illustrative-buses';
-    group.add(fleet);
-  }
+  const bus=buses(ground,roads);
+  group.add(bus.group);
+  const rail=trolleys(ground);
+  group.add(rail.group);
+  group.userData.trains=rail.boxes;
+
   let elapsed=0,last=-1;
-  const pose=new THREE.Matrix4();
-  group.userData.schedule=(data:Service,day:number,minute:number,dt:number,eye:THREE.Vector3|null,tripTime?:number)=>{
+  group.userData.schedule=(data:Service,day:number,minute:number,dt:number,eye:THREE.Vector3|null,tripTime?:number,live?:LiveVehicle[]|null)=>{
     elapsed=last===minute?elapsed+dt:0;last=minute;
     const now=tripTime??(minute*60+elapsed);
-    for(const object of group.children)(object as THREE.InstancedMesh).count=0;
+    bus.begin();
+    rail.begin();
+    if(live){
+      for(const v of live){
+        const r=data.routes[v.routeIndex];
+        if(!r)continue;
+        if(r.line==='66'){
+          if(eye&&Math.hypot(eye.x-v.x,eye.z+v.y)<20)continue;
+          bus.placeAt(r,v.d,v.row,false);
+        }else{
+          if(eye&&Math.hypot(eye.x-v.x,eye.z+v.y)<1.5)continue;
+          rail.placeLive(r,v.d,v.row,1,false,v.speed);
+        }
+      }
+      for(const r of data.routes){
+        if(r.line!=='Green-D')continue;
+        for(const run of r.runs){
+          if(run[0]>now+dwellOf(r))break;
+          if(!(run[2]&(1<<day))||run[0]+times(r,run).at(-1)!<now)continue;
+          const p=position(r,run,now);
+          rail.place(r,run,now,!!eye&&Math.hypot(eye.x-p.x,eye.z+p.y)<1.5);
+        }
+      }
+      bus.end();
+      rail.end();
+      return;
+    }
     for(const r of data.routes){
-      const bus=r.line==='66',mesh=group.children[bus?1:0] as THREE.InstancedMesh;
+      if(r.line!=='66'){
+        for(const run of r.runs){
+          if(run[0]>now+dwellOf(r))break;
+          if(!(run[2]&(1<<day))||run[0]+times(r,run).at(-1)!<now)continue;
+          const p=position(r,run,now);
+          rail.place(r,run,now,!!eye&&Math.hypot(eye.x-p.x,eye.z+p.y)<1.5);
+        }
+        continue;
+      }
       for(const run of r.runs){
-        if(run[0]>now+6)break;
-        if(!(run[2]&(1<<day))||run[0]+times(r,run).at(-1)!<now||mesh.count>=mesh.instanceMatrix.count)continue;
+        if(run[0]>now+dwellOf(r))break;
+        if(!(run[2]&(1<<day))||run[0]+times(r,run).at(-1)!<now)continue;
         const p=position(r,run,now);
         if(eye&&Math.hypot(eye.x-p.x,eye.z+p.y)<20)continue;
-        pose.makeRotationY(Math.PI-p.heading).setPosition(p.x,ground(p.x,p.y)+(bus?.3:.35),-p.y);
-        mesh.setMatrixAt(mesh.count++,pose);
+        bus.place(r,run,now,false);
       }
     }
-    for(const object of group.children){
-      const mesh=object as THREE.InstancedMesh;
-      mesh.instanceMatrix.needsUpdate=true;mesh.frustumCulled=false;
-    }
+    bus.end();
+    rail.end();
   };
   return group;
 }

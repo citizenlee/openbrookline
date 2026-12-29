@@ -260,3 +260,5 @@ details.look-note summary { cursor: pointer; font-size: 11.5px; color: var(--ink
   #status-coords { white-space: nowrap; }
 }
 html, body, button, a, nav, header, #topbar, #touch-controls, #sidebar, #inspector { touch-action: manipulation; }
+.live-label { margin-left: 8px; padding: 1px 6px; border-radius: 999px; font: 600 10px var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); border: 1px solid var(--rule); }
+.live-label.live { color: #1f7a4a; border-color: #1f7a4a; }

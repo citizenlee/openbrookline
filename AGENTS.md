@@ -11,7 +11,7 @@ Open Brookline: a local-first 3D civic model of Brookline, MA. It is a Vite + Ty
 
    Anything else is *illustrative* and must be labelled as such. Update `BASELINE.md` if you change a rule.
 2. **No personal data.** Do not request parcel owner names or addresses, or contact details. `npm run verify` checks parcels.
-3. **The viewer is offline at runtime.** It only fetches `public/data/*`.
+3. **The viewer is offline at runtime, with one live exception.** It fetches `public/data/*`; when the viewer is showing the current Eastern date and time, it also fetches live Green Line C and Route 66 vehicle positions from the public MBTA V3 API. Otherwise the baked schedule is used.
 4. **Keep the provenance chain intact.** Every catalog entry needs source, sourceUrl, license, snapshot, featureCount, provenance and gaps.
 
 ## Commands

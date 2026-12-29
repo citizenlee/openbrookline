@@ -116,7 +116,7 @@ If a source's record count changes a lot, check why before committing. Then upda
 ### Code style
 
 - TypeScript strict mode. Run `npm run build` to type-check.
-- Keep the viewer offline at runtime: no network calls except for `public/data/`.
+- Keep the viewer offline at runtime: no network calls except for `public/data/` and the public MBTA V3 API for live Green Line C and Route 66 vehicle positions when the viewer is showing the current Eastern date and time (the baked schedule is used otherwise).
 - Performance: merge geometry per spatial chunk, use instancing for repeated objects, and avoid per-feature meshes.
 - Design: light, warm, editorial palette with clear legends. Avoid neon or dark-glass styling.
 

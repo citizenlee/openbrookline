@@ -19,7 +19,7 @@ Run `python scripts/pierce_roofs.py` with numpy, pyproj, matplotlib and laspy[la
 
 [Asphalt 02 by Rob Tuytel](https://polyhaven.com/a/asphalt_02) from Poly Haven, CC0. The local [1K diffuse map](https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_diff_1k.jpg) supplies aggregate contrast and relief at two scales. It is a general material sample. Pavement wear and paint are illustrative.
 
-The rails follow OSM ways 832397804 and 832397805. Shelter colors and trim use an [area photo](https://www.bostonrealtyweb.com/boston-neighborhoods/brookline-ma/) as a visual reference. The platforms, supports, contact wires, rail fittings, vehicles and vegetation are illustrative. No surveyed catenary, timetable or vehicle position is implied.
+The rails follow OSM ways 832397804 and 832397805. Shelter colors and trim use an [area photo](https://www.bostonrealtyweb.com/boston-neighborhoods/brookline-ma/) as a visual reference. The platforms, supports, contact wires, rail fittings, vehicles and vegetation are illustrative. No surveyed catenary, timetable or vehicle position is implied. The track side of the inbound canopy roof, ribs, eave beam and end beams is trimmed back so its edge sits about 1.23 m from the track centreline, clear of the trolley envelope and in line with the shelter walls.
 
 ## Checking changes
 

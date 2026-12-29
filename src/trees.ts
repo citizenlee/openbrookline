@@ -133,6 +133,24 @@ function treeSites(world:World, ribbons:THREE.Mesh[]) {
           }
     }
   }
+  // Hide street-mode trees whose trunk stands within 1.7 m of a surface light-rail track.
+  const railSegs: number[][] = [];
+  for (const rail of world.transit.rails) {
+    if (rail.kind !== 'light_rail' || rail.tunnel) continue;
+    const c = rail.c;
+    for (let i = 2; i < c.length; i += 2) railSegs.push([c[i - 2], c[i - 1], c[i], c[i + 1]]);
+  }
+  if (railSegs.length) {
+    trees.forEach((t, i) => {
+      if (blocked.has(i)) return;
+      for (const [ax, ay, bx, by] of railSegs) {
+        if (Math.abs(t.x - ax) > 1.7 + Math.abs(bx - ax) || Math.abs(t.y - ay) > 1.7 + Math.abs(by - ay)) continue;
+        const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
+        const u = Math.max(0, Math.min(1, ((t.x - ax) * dx + (t.y - ay) * dy) / l2));
+        if (Math.hypot(t.x - (ax + dx * u), t.y - (ay + dy * u)) < 1.7) { blocked.add(i); break; }
+      }
+    });
+  }
   // Trees beside paved paths often stand on the terrain between ribbons.
   // Use the same triangle split as the terrain mesh for a flush frame.
   const {x0,y0,w,h,cell}=world.meta.terrain, heights=world.terrain;

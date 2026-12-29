@@ -31,6 +31,8 @@ import { fitWidths } from './roadFit';
 import { RideControls, brakingDecel, type RideKind } from './ride';
 import { Atmosphere, WEATHER, QUALITY, type Weather, type Quality } from './atmosphere';
 import { TrafficSim, transitVehicles, DAYS, MONTHS } from './traffic';
+import type { TrainBox } from './trolley';
+import { LiveTransit } from './liveTransit';
 import { renderInspector, correctionTemplate, selectionCentre, type Selection } from './inspector';
 import { ConstructionLayer, constructionCard } from './construction';
 import type { ConstructionSite } from './data';
@@ -291,6 +293,47 @@ async function main() {
   const monthSel = $<HTMLSelectElement>('#month'), dowSel = $<HTMLSelectElement>('#dow');
   monthSel.innerHTML = MONTHS.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
   dowSel.innerHTML = DAYS.map((d, i) => `<option value="${i}">${d}</option>`).join('');
+  /** True when the viewer's date and clock match the real Eastern time. */
+  const easternClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'numeric',day:'numeric',weekday:'short',hour:'numeric',minute:'numeric',hourCycle:'h23'});
+  const EASTERN_DOW=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+  function easternNow() {
+    const parts=easternClock.formatToParts(new Date());
+    const get=(t:string)=>parts.find(p=>p.type===t)?.value??'';
+    return {
+      month:+get('month'), day:+get('day'),
+      dow:EASTERN_DOW.indexOf(get('weekday')),
+      minutes:+get('hour')*60+ +get('minute'),
+    };
+  }
+  function isLiveNow() {
+    const r=easternNow();
+    if(month!==r.month||day!==r.day||dow!==r.dow)return false;
+    const diff=Math.abs(minutes-r.minutes);
+    return Math.min(diff,1440-diff)<=2;
+  }
+  let followNow=false;
+  const nowBtn=$<HTMLButtonElement>('#now-btn');
+  function syncFollowNow() {
+    nowBtn.classList.toggle('active',followNow);
+    nowBtn.setAttribute('aria-pressed',String(followNow));
+  }
+  function leaveFollowNow() {
+    if(!followNow)return;
+    followNow=false;
+    syncFollowNow();
+  }
+  function setFollowNow(on:boolean) {
+    followNow=on;
+    syncFollowNow();
+  }
+  function updateLiveLabel(liveDrawn=false) {
+    const st=liveTransit.status();
+    const live=liveDrawn&&st.mode==='live';
+    liveLabel.hidden=false;
+    liveLabel.textContent=live?'Live':'Scheduled';
+    liveLabel.classList.toggle('live',live);
+    liveLabel.dataset.mode=live?'live':'schedule';
+  }
   function updateSun() {
     const { lat, lon } = world.meta.origin;
     const sp = solarPositionOn(lat, lon, month, day, minutes);
@@ -305,22 +348,32 @@ async function main() {
     monthSel.value = String(month);
     dowSel.value = String(dow);
     document.querySelectorAll<HTMLButtonElement>('[data-season]').forEach((x) => x.classList.toggle('active', x.dataset.season === season));
+    syncFollowNow();
     if (!traffic) return;
     traffic.minutes = minutes; traffic.month = month - 1; traffic.day = dow;
     updateTrafficReadout();
   }
-  $<HTMLInputElement>('#time').addEventListener('input', (e) => { minutes = +(e.target as HTMLInputElement).value; updateSun(); });
+  $<HTMLInputElement>('#time').addEventListener('input', (e) => { leaveFollowNow(); minutes = +(e.target as HTMLInputElement).value; updateSun(); });
   $<HTMLInputElement>('#time').addEventListener('change', () => updateHash());
   /** Season buttons and window.ob.setSun share this, so the sun position always uses the season's month and day. */
   function setSeason(s: Season) {
+    leaveFollowNow();
     season = s;
     month = SEASONS[s].month; day = SEASONS[s].day;
     updateSun();
     updateHash();
   }
   document.querySelectorAll<HTMLButtonElement>('[data-season]').forEach((b) => b.addEventListener('click', () => setSeason(b.dataset.season as Season)));
-  monthSel.addEventListener('change', () => { month = +monthSel.value; day = 15; season = null; updateSun(); updateHash(); });
-  dowSel.addEventListener('change', () => { dow = +dowSel.value; updateSun(); updateHash(); });
+  monthSel.addEventListener('change', () => { leaveFollowNow(); month = +monthSel.value; day = 15; season = null; updateSun(); updateHash(); });
+  dowSel.addEventListener('change', () => { leaveFollowNow(); dow = +dowSel.value; updateSun(); updateHash(); });
+  nowBtn.addEventListener('click', () => {
+    const r = easternNow();
+    month = r.month; day = r.day; dow = r.dow; minutes = r.minutes; season = null;
+    $<HTMLInputElement>('#time').value = String(minutes);
+    setFollowNow(true);
+    updateSun();
+    updateHash();
+  });
   $<HTMLInputElement>('#shadows').addEventListener('change', (e) => { sun.castShadow = (e.target as HTMLInputElement).checked; });
 
   // ------------------------------------------------------------ weather & quality
@@ -768,6 +821,12 @@ async function main() {
   const journeys=explore(scene,camera,ground,world.tour,walkAt,()=>[dow,minutes],m=>{
     minutes=m;$<HTMLInputElement>('#time').value=String(m);updateSun();
   },toast);
+  const liveTransit=new LiveTransit(()=>journeys.service(),world.meta.origin);
+  const liveLabel=document.createElement('span');
+  liveLabel.id='live-label';liveLabel.className='live-label';liveLabel.hidden=true;
+  liveLabel.title='Live MBTA vehicle positions for Green-C and Route 66 while the viewer shows the current date and time';
+  const liveLabelSlot=$('#time-label');
+  if(liveLabelSlot?.parentElement)liveLabelSlot.parentElement.append(liveLabel);
   function addNoteAction(){
     const b=document.createElement('button');
     b.className='note-selected';b.textContent='＋ Leave a note or photo';
@@ -937,7 +996,7 @@ async function main() {
   resize();
 
   const statusCoords = $('#status-coords');
-  let frames = 0, fpsT = performance.now(), fps = 0, last = performance.now(), hudAt = 0, trafficTick = 0;
+  let frames = 0, fpsT = performance.now(), fps = 0, last = performance.now(), hudAt = 0, liveLabelAt = 0, trafficTick = 0;
   const hudEl = $('#ride-hud');
 
   function renderHud() {
@@ -1035,11 +1094,29 @@ async function main() {
     transit?.userData.streetView(close);
     if (stops) stops.markers.visible = !close;
     if (parking) parking.markings.visible = !close;
+    if(followNow){
+      const r=easternNow();
+      if(r.month!==month||r.day!==day||r.dow!==dow||r.minutes!==minutes){
+        month=r.month;day=r.day;dow=r.dow;minutes=r.minutes;
+        $<HTMLInputElement>('#time').value=String(minutes);
+        updateSun();
+      }
+    }
+    const liveTick=now-liveLabelAt>250;
+    if(liveTick){liveLabelAt=now;liveTransit.setApplicable(isLiveNow());}
+    let live=null;
+    if(liveTransit.mode()==='live'){
+      liveTransit.update(dt);
+      const vs=liveTransit.vehicles();
+      if(vs.length)live=vs;
+    }
+    if(liveTick)updateLiveLabel(!!live);
     if (fleet) {
       fleet.visible=real&&traffic.enabled&&layerState.streets;
       const service=journeys.service();
-      if(service&&fleet.visible)fleet.userData.schedule(service,dow,minutes,dt,journeys.riding()?camera.position:null,journeys.seconds());
+      if(service&&fleet.visible)fleet.userData.schedule(service,dow,minutes,dt,journeys.riding()?camera.position:null,journeys.seconds(),live);
     }
+    if (traffic) traffic.trains = fleet?.visible ? fleet.userData.trains : [];
     trees?.updateLod(camera.position,isStreet(mode) && mode!=='jet');
     buildings?.updateLod(camera.position);
     camera.updateMatrixWorld();
@@ -1158,8 +1235,8 @@ async function main() {
     get buildings() { return buildings; },
     get footprints() { return footprints; },
     get roadNet() { return roadNet; },
-    setDate: (m: number, d: number, dayOfWeek: number) => { month = m; day = d; dow = dayOfWeek; season = null; updateSun(); updateHash(); },
-    setTime: (min: number) => { minutes = min; ($('#time') as HTMLInputElement).value = String(min); updateSun(); updateHash(); },
+    setDate: (m: number, d: number, dayOfWeek: number) => { leaveFollowNow(); month = m; day = d; dow = dayOfWeek; season = null; updateSun(); updateHash(); },
+    setTime: (min: number) => { leaveFollowNow(); minutes = min; ($('#time') as HTMLInputElement).value = String(min); updateSun(); updateHash(); },
     mode: () => mode,
     /** Simulated stopping distance (m) from v0 m/s with the brake held, using the live ride physics on the current street. */
     brakeTest: (kind: 'bike' | 'drive', weather: Weather, v0: number) => {
@@ -1187,6 +1264,10 @@ async function main() {
     chooseFirst: () => shown[0] && choose(shown[0]),
     pickAt: pick,
     stats: () => ({ fps, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles }),
+    trains: () => (fleet?.userData.trains ?? []) as TrainBox[],
+    transitStatus: () => liveTransit.status(),
+    liveVehicles: () => liveTransit.vehicles(),
+    pollLive: () => liveTransit.poll(),
     _three: { scene, renderer, sun, camera },
     find: (re: string) => world.buildings.find((b) => b.name && new RegExp(re, 'i').test(b.name))?.id,
   };
@@ -1228,7 +1309,7 @@ async function main() {
     await nextFrame();
     if (!transit) {
       transit = buildTransitLines(world, ground, streets.roadTop);
-      fleet = transitVehicles(world.transit, ground);
+      fleet = transitVehicles(world.transit, ground, world.roads);
       transit.add(fleet);
       scene.add(transit);
     }
@@ -1312,7 +1393,11 @@ async function main() {
     ride.openRoad = (x, y) => surface(x, y) - streets.roadTop(x, y) < .05 &&
       !roadNet.nearest(x, y, 12, s => world.roads[s.ri].kind === 'crossing', (s, _, d) => d < s.halfW + .3) &&
       !poles().some(o => Math.hypot(o.x - x, o.y - y) < 1);
-    ride.obstacleAt = (x, y, r) => (traffic.enabled && traffic.near(x, y, r)) || (layerState.parking && parking.blocks(x,y,r));
+    ride.obstacleAt = (x, y, r) => (traffic.enabled && traffic.near(x, y, r)) || (layerState.parking && parking.blocks(x,y,r)) ||
+      (!!fleet?.visible && (fleet.userData.trains as TrainBox[]).some(t => {
+        const dx = x - t.x, dy = y - t.y;
+        return Math.abs(dy * t.hx - dx * t.hy) < 1.15 + r * .4 && Math.abs(dx * t.hx + dy * t.hy) < 11.3 + r * .5;
+      }));
     ride.onKindChange = (k) => { if (mode !== k && isRide(mode)) { mode = k; syncModeUi(); } };
 
     applyLayers();
