@@ -292,6 +292,7 @@ async function main() {
   let minutes = defaultMinutes;
   let transitTime: number | null = null;
   let transitSeek = false;
+  let lastTransitTime: number | null = null;
   const sunDir = new THREE.Vector3(0, 1, 0);
   const monthSel = $<HTMLSelectElement>('#month'), dowSel = $<HTMLSelectElement>('#dow');
   monthSel.innerHTML = MONTHS.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
@@ -1027,6 +1028,10 @@ async function main() {
     // The first RAF timestamp can predate initialization after a long scene build.
     const dt = THREE.MathUtils.clamp((now - last) / 1000, 0, .1);
     last = now;
+    // A manual transit clock also drives the walkers: held time holds the pose.
+    const simDt = transitTime === null ? dt
+      : lastTransitTime === null ? 0 : THREE.MathUtils.clamp(transitTime - lastTransitTime, 0, .1);
+    lastTransitTime = transitTime;
     if (anim) {
       const t = Math.min(1, (now - anim.t0) / anim.dur);
       const k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -1085,7 +1090,7 @@ async function main() {
     const tfx = isStreet(mode) ? camera.position.x : controls.target.x, tfy = isStreet(mode) ? -camera.position.z : -controls.target.z;
     if(objects&&layerState.objects&&layerState.streets&&camera.position.y-gCam<110)streamObjects?.(camera.position.x,-camera.position.z);
     objects?.update(camera.position, layerState.objects && layerState.streets, camera.position.y - gCam);
-    objects?.tick(dt);
+    objects?.tick(simDt);
     atmosphere.update(dt, gCam, !!terrain);
     const real = buildings?.realistic ?? (colour === 'real');
     // close realistic views show the track itself; the green route band is for the wider map
@@ -1114,7 +1119,7 @@ async function main() {
     if (fleet) {
       fleet.visible=real&&traffic.enabled&&layerState.streets;
       const service=journeys.service();
-      if(service&&fleet.visible)fleet.userData.schedule(service,dow,minutes,dt,camera.position,transitTime??journeys.seconds(),transitTime===null?live:null,transitTime!==null||transitSeek,atmosphere.quality,journeys.riding());
+      if(service&&fleet.visible)fleet.userData.schedule(service,dow,minutes,simDt,camera.position,transitTime??journeys.seconds(),transitTime===null?live:null,transitTime!==null||transitSeek,atmosphere.quality,journeys.riding());
       transitSeek = false;
     }
     if (traffic) {

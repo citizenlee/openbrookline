@@ -147,7 +147,7 @@ assert.equal(first, back, 'backward seek changed door or rider state');
 assert.equal(first, repeated, 'repeated seek changed door or rider state');
 assert(fleet.userData.transitDwells().length > 0, 'expected active dwell at capture time');
 
-assert.match(readFileSync('src/main.ts','utf8'), /fleet\.userData\.schedule\([^;]*dt,\s*camera\.position,/);
+assert.match(readFileSync('src/main.ts','utf8'), /fleet\.userData\.schedule\([^;]*simDt,\s*camera\.position,/);
 for (const r of routeList) {
   const single = { routes: [{ ...r, runs: [] }] };
   const feed = new LiveTransit(() => single, {lat:0, lon:0});

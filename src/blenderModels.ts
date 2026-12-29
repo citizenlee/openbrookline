@@ -290,7 +290,7 @@ export class AnimatedPeople {
       a.speed=0;
       a.action.timeScale=.85+.3*rnd(11);
     }
-    this.pose(a,0);
+    this.pose(a,0,true);
     a.root.visible=true;
   }
 
@@ -307,7 +307,7 @@ export class AnimatedPeople {
     return {c,cum,lo,hi,lateral};
   }
 
-  private pose(a:Actor,dt:number) {
+  private pose(a:Actor,dt:number,snap=false) {
     if(a.path) {
       const p=a.path;
       if(a.turn>0) {
@@ -323,7 +323,7 @@ export class AnimatedPeople {
       a.x=x; a.y=y;
       const want=Math.atan2(tx*a.dir,-ty*a.dir);
       a.yaw+=wrap(want-a.yaw)*Math.min(1,dt*(a.turn>0?3.2:6));
-      if(dt===0) a.yaw=want;
+      if(snap) a.yaw=want;
     }
     a.root.position.set(a.x,this.ground(a.x,a.y)+(a.path?0:a.lift),-a.y);
     a.root.rotation.y=a.yaw;
