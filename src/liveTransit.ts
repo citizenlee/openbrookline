@@ -1,4 +1,4 @@
-import { pathLength, routePose, type Route, type Service } from './timetable.ts';
+import { chain, pathLength, routePose, type Route, type Service } from './timetable.ts';
 
 // Live MBTA vehicle positions for Green Line C and Route 66. Polls the public
 // MBTA V3 API from the browser (CORS enabled, no key), snaps each vehicle to
@@ -23,6 +23,8 @@ export interface LiveVehicle {
   row: number;
   speed: number;
   updatedAt: number;
+  stoppedAt: number; // route stop index, -1 in transit
+  dwellElapsed: number;
   reportedD: number;
   reportedAt: number;
   lastSeen: number;
@@ -35,6 +37,7 @@ interface RawVehicle {
   bearing: number | null;
   lat: number;
   lon: number;
+  stopped: boolean;
   speed: number | null;
   updatedAt: number;
 }
@@ -65,20 +68,6 @@ export function routeDirection(r: Route): number {
 export function signRow(r: Route): number {
   if (r.line === '66') return routeDirection(r) === 0 ? 0 : 1;
   return routeDirection(r) === 1 ? 1 : 0;
-}
-
-const chains = new WeakMap<Route, number[]>();
-function chain(r: Route) {
-  let a = chains.get(r);
-  if (!a) {
-    a = [0];
-    for (let i = 1; i < r.path.length; i++) {
-      const [x, y] = r.path[i - 1];
-      a.push(a[i - 1] + Math.hypot(r.path[i][0] - x, r.path[i][1] - y));
-    }
-    chains.set(r, a);
-  }
-  return a;
 }
 
 function snap(r: Route, x: number, y: number): Snap {
@@ -214,6 +203,7 @@ export class LiveTransit {
         directionId: Number(a.direction_id ?? -1),
         bearing: a.bearing == null ? null : Number(a.bearing),
         lat, lon,
+        stopped: a.current_status === 'STOPPED_AT',
         speed: a.speed == null ? null : Number(a.speed),
         updatedAt: Number.isFinite(updated) ? updated : now,
       });
@@ -246,10 +236,18 @@ export class LiveTransit {
       const route = service.routes[best.routeIndex];
       const len = pathLength(route);
       const d = Math.max(0, Math.min(len, best.d));
-      const speed = Number.isFinite(rv.speed) ? Math.max(0, rv.speed!) : 0;
+      const distances = chain(route);
+      let stoppedAt = -1, nearest = Infinity;
+      if (rv.stopped) route.indices.forEach((index, i) => {
+        const delta = Math.abs(distances[index] - d);
+        if (delta < nearest) { nearest = delta; stoppedAt = i; }
+      });
+      const speed = !rv.stopped && Number.isFinite(rv.speed) ? Math.max(0, rv.speed!) : 0;
       const existing = this.vehiclesById.get(rv.id);
       if (existing) {
-        if (existing.routeIndex !== best.routeIndex) {
+        if (existing.routeIndex !== best.routeIndex || existing.stoppedAt !== stoppedAt) existing.dwellElapsed = 0;
+        existing.stoppedAt = stoppedAt;
+        if (rv.stopped || existing.routeIndex !== best.routeIndex) {
           existing.d = d;
           Object.assign(existing,routePose(route,d));
         }
@@ -268,7 +266,7 @@ export class LiveTransit {
         this.vehiclesById.set(rv.id, {
           id: rv.id, line: rv.line, routeIndex: best.routeIndex,
           directionId: rv.directionId, d, ...routePose(route,d),
-          row: signRow(route), speed, updatedAt: rv.updatedAt,
+          stoppedAt, dwellElapsed: 0, row: signRow(route), speed, updatedAt: rv.updatedAt,
           reportedD: d, reportedAt: rv.updatedAt, lastSeen: now,
         });
       }
@@ -289,6 +287,7 @@ export class LiveTransit {
       if (now - v.updatedAt > FRESH_MS) continue;
       const route = service.routes[v.routeIndex];
       if (!route) continue;
+      if (v.stoppedAt >= 0) { v.dwellElapsed += dt; continue; }
       const len = pathLength(route);
       const age = Math.max(0, Math.min(30, (now - v.reportedAt) / 1000));
       const desired = Math.max(0, Math.min(len, v.reportedD + v.speed * age));

@@ -1,37 +1,46 @@
 #!/usr/bin/env python3
-"""Build the Open Brookline Green Line articulated trolley GLB.
+"""Build the sculpted Open Brookline Green Line Type 8/9 trolley GLB.
 
 Run with Blender in background mode:
   Blender --background --factory-startup --python scripts/build_trolley_glb.py
 
-The model is authored in runtime coordinates (X east/right, Y up, Z forward),
-converted to Blender coordinates with to_blender(), and exported with Y-up so
-Three.js receives the exact runtime contract. The procedural fallback is only
-used when Blender cannot initialize a Metal device in a headless environment.
+Geometry is authored in runtime coordinates (+Y up, +Z forward, -X vehicle
+right) and written with one shared vertex-colour material.  The writer first
+attempts a Blender scene/export and always falls back to the canonical indexed
+GLB writer so the committed asset is reproducible without a GPU device.
 """
 from __future__ import annotations
 
-import json
 import math
-import struct
+import sys
 from pathlib import Path
+from typing import List, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+
+from vehicle_glb import (  # noqa: E402
+    MeshBuilder,
+    Vec3,
+    arc_points,
+    build_and_write_glb,
+    clamp,
+    hex_rgb,
+    inspect_glb,
+    interp_profile,
+    interp_stations,
+    lerp,
+    rounded_rect_points,
+    smoothstep,
+)
+
 OUT_PATH = ROOT / "public" / "models" / "blender" / "trolley.glb"
+MAX_BYTES = 250 * 1024
 
-
-def to_blender(x: float, y: float, z: float) -> tuple[float, float, float]:
-    return (x, -z, y)
-
-
-def srgb_to_linear(value: int) -> float:
-    c = value / 255.0
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
-def hex_rgb(value: int) -> tuple[float, float, float]:
-    return (srgb_to_linear((value >> 16) & 255), srgb_to_linear((value >> 8) & 255), srgb_to_linear(value & 255))
-
+TRUCK = 7.4
+HALF = 11.3
+CENTRE_OFFSET = 12.8
+SECTION_START = 0.40
 
 SILVER = hex_rgb(0xC3C8CA)
 GREEN = hex_rgb(0x00843D)
@@ -50,655 +59,707 @@ AMBER = hex_rgb(0xF0A21A)
 RED = hex_rgb(0x8E1712)
 LAMP = hex_rgb(0xF2E8C8)
 
-# Authoring primitives: each primitive is (vertices, faces, linear_rgb, glow, smooth).
-# Vertices are runtime coordinates; the Blender builder converts them.
-RUNTIME_PARTS: dict[str, list[tuple[list[tuple[float, float, float]], list[tuple[int, ...]], tuple[float, float, float], float, bool]]] = {
-    "Section": [],
-    "Joint": [],
-}
+SIDE_PROFILE = [
+    (0.97, 0.15),
+    (1.07, 0.34),
+    (1.115, 0.76),
+    (1.12, 1.30),
+    (1.105, 1.92),
+    (1.075, 2.42),
+    (1.035, 2.70),
+    (0.98, 2.93),
+]
+ROOF_PROFILE = [
+    (-0.98, 2.93),
+    (-0.86, 3.02),
+    (-0.72, 3.12),
+    (-0.45, 3.19),
+    (0.0, 3.22),
+    (0.45, 3.19),
+    (0.72, 3.12),
+    (0.86, 3.02),
+    (0.98, 2.93),
+]
+FULL_PROFILE = SIDE_PROFILE + [(0.72, 3.12), (0.0, 3.22)]
+WINDOW_SPANS = [
+    (0.72, 1.80),
+    (3.42, 4.38),
+    (4.62, 5.52),
+    (5.76, 6.86),
+    (7.10, 8.12),
+]
+DOOR_CENTRES = (2.60, 8.90)
+DOOR_WIDTH = 1.25
+DOOR_SILL = 0.39
+DOOR_HEIGHT = 1.98
+DOOR_TOP = DOOR_SILL + DOOR_HEIGHT
+WHEEL_ARCH_Z = 0.38
+WHEEL_ARCH_Y = 0.76
+
+CAB_SCALE_STATIONS = [
+    (9.95, 1.00),
+    (10.35, 0.964),
+    (10.70, 0.848),
+    (10.95, 0.821),
+    (11.10, 0.750),
+]
+FRONT_Z_STATIONS = [
+    (0.15, 11.00),
+    (0.34, 11.05),
+    (0.55, 11.08),
+    (0.76, 11.07),
+    (0.92, 11.04),
+    (1.12, 11.06),
+    (1.30, 11.08),
+    (1.47, 11.08),
+    (1.70, 11.04),
+    (1.95, 11.00),
+    (2.20, 10.96),
+    (2.32, 10.94),
+    (2.53, 10.90),
+    (2.70, 10.88),
+    (2.85, 10.86),
+    (2.93, 10.84),
+    (3.12, 10.80),
+    (3.22, 10.70),
+]
 
 
-def add_box(target: str, x: float, y: float, z: float, w: float, h: float, d: float,
-            color: tuple[float, float, float], glow: float = 0.0) -> None:
-    hx, hy, hz = w * 0.5, h * 0.5, d * 0.5
-    verts = [
-        (x - hx, y - hy, z - hz), (x + hx, y - hy, z - hz),
-        (x + hx, y + hy, z - hz), (x - hx, y + hy, z - hz),
-        (x - hx, y - hy, z + hz), (x + hx, y - hy, z + hz),
-        (x + hx, y + hy, z + hz), (x - hx, y + hy, z + hz),
+def half_width(y: float) -> float:
+    return interp_profile(FULL_PROFILE, y)
+
+
+def side_x(y: float) -> float:
+    return interp_profile(SIDE_PROFILE, y)
+
+
+def cab_scale(z: float) -> float:
+    return interp_stations(CAB_SCALE_STATIONS, z)
+
+
+def front_center_z(y: float) -> float:
+    return interp_stations(FRONT_Z_STATIONS, y)
+
+
+def edge_blend(y: float, y0: float, y1: float, margin: float = 0.12) -> float:
+    frac = clamp((y - y0) / (y1 - y0), 0.0, 1.0)
+    return smoothstep(min(frac, 1.0 - frac) / margin)
+
+
+def cross_section_ring(z: float) -> List[Vec3]:
+    scale = cab_scale(z)
+    points: List[Tuple[float, float]] = [(0.0, 0.15)]
+    points.extend(SIDE_PROFILE)
+    points.extend([(0.72, 3.12), (0.0, 3.22), (-0.72, 3.12)])
+    points.extend(((-x, y) for x, y in reversed(SIDE_PROFILE)))
+    return [(x * scale, y, z) for x, y in points]
+
+
+def add_side_shell(builder: MeshBuilder, side: float) -> None:
+    zs = {
+        SECTION_START, 0.60, 0.72, 1.80, 1.975, 2.60, 3.225, 3.42,
+        4.38, 4.62, 5.52, 5.76, 6.86, 7.02, 7.40,
+        7.78, 8.12, 8.275, 8.90, 9.525, 9.70, 9.95,
+    }
+    z_values = sorted(zs)
+    y_values = [
+        0.15, 0.34, 0.39, 0.76, 1.12, 1.42, 2.37, 2.42, 2.50, 2.59, 2.70, 2.93,
     ]
-    faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
-    RUNTIME_PARTS[target].append((verts, faces, color, glow, False))
+    if side < 0:
+        y_values = list(reversed(y_values))
+
+    def cell_skipped(z0: float, z1: float, y0: float, y1: float) -> bool:
+        zm = (z0 + z1) * 0.5
+        ym = (y0 + y1) * 0.5
+        for zc in DOOR_CENTRES:
+            if zc - DOOR_WIDTH * 0.5 - 1e-6 <= zm <= zc + DOOR_WIDTH * 0.5 + 1e-6 and DOOR_SILL < ym < DOOR_TOP:
+                return True
+        for z0w, z1w in WINDOW_SPANS:
+            if z0w - 1e-6 <= zm <= z1w + 1e-6 and 1.42 < ym < 2.37:
+                return True
+        if abs(zm - TRUCK) <= WHEEL_ARCH_Z and ym < WHEEL_ARCH_Y:
+            return True
+        return False
+
+    def face_color(i: int, j: int):
+        y0 = y_values[j]
+        y1 = y_values[j + 1]
+        ym = (y0 + y1) * 0.5
+        if ym < 0.34:
+            return SKIRT
+        if 1.12 <= ym <= 1.42:
+            return GREEN
+        if 2.50 <= ym <= 2.59:
+            return GREEN
+        if ym >= 2.70:
+            return SILVER
+        return SILVER
+
+    rings: List[List[Vec3]] = []
+    for z in z_values:
+        rings.append([(side * side_x(y), y, z) for y in y_values])
+
+    def skip(i: int, j: int) -> bool:
+        z0, z1 = z_values[i], z_values[i + 1]
+        y0, y1 = y_values[j], y_values[j + 1]
+        return cell_skipped(z0, z1, y0, y1)
+
+    builder.add_loft(
+        rings,
+        SILVER,
+        0.0,
+        True,
+        close_ring=False,
+        cap_start=False,
+        cap_end=False,
+        skip=skip,
+        face_color=face_color,
+    )
 
 
-def add_prism(target: str, polygon_xz: list[tuple[float, float]], y0: float, y1: float,
-              color: tuple[float, float, float], glow: float = 0.0) -> None:
-    n = len(polygon_xz)
-    verts = [(x, y0, z) for x, z in polygon_xz] + [(x, y1, z) for x, z in polygon_xz]
-    faces = [tuple(reversed(range(n))), tuple(range(n, 2 * n))]
-    for i in range(n):
-        j = (i + 1) % n
-        faces.append((i, j, n + j, n + i))
-    RUNTIME_PARTS[target].append((verts, faces, color, glow, False))
+def add_curved_window(builder: MeshBuilder, side: float, z0: float, z1: float) -> None:
+    zc = (z0 + z1) * 0.5
+    yc = 1.895
+    outer = rounded_rect_points(z1 - z0 + 0.08, 1.01, 0.09, 2)
+    inner = rounded_rect_points(z1 - z0 - 0.06, 0.89, 0.075, 2)
+    n = len(outer)
+    frame_outer: List[Vec3] = []
+    frame_inner: List[Vec3] = []
+    glass_inner: List[Vec3] = []
+    for (u, v) in outer:
+        y = yc + v
+        frame_outer.append((side * (side_x(y) + 0.006), y, zc + u))
+    for (u, v) in inner:
+        y = yc + v
+        frame_inner.append((side * (side_x(y) + 0.006), y, zc + u))
+        glass_inner.append((side * (side_x(y) - 0.025), y, zc + u))
+    verts: List[Vec3] = []
+    verts.extend(frame_outer)
+    verts.extend(frame_inner)
+    verts.extend(glass_inner)
+    faces: List[Tuple[int, ...]] = []
+    for j in range(n):
+        k = (j + 1) % n
+        faces.append((j, k, n + k, n + j))
+        faces.append((n + j, n + k, 2 * n + k, 2 * n + j))
+    # Orient frame faces toward the requested side.
+    a, b, c = verts[faces[0][0]], verts[faces[0][1]], verts[faces[0][2]]
+    normal_x = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])
+    if normal_x * side < 0.0:
+        faces = [(f[0], f[2], f[1], f[3]) for f in faces]
+    builder.add(verts, faces, DARK, 0.0, False)
 
+    # Silver reveal around the recessed glass, built as a narrow band.
+    reveal_outer = rounded_rect_points(z1 - z0 - 0.04, 0.91, 0.08, 2)
+    reveal_inner = rounded_rect_points(z1 - z0 - 0.10, 0.85, 0.07, 2)
+    rv: List[Vec3] = []
+    for (u, v) in reveal_outer:
+        y = yc + v
+        rv.append((side * (side_x(y) - 0.005), y, zc + u))
+    for (u, v) in reveal_inner:
+        y = yc + v
+        rv.append((side * (side_x(y) - 0.022), y, zc + u))
+    rf: List[Tuple[int, ...]] = []
+    for j in range(n):
+        k = (j + 1) % n
+        rf.append((j, k, n + k, n + j))
+    a, b, c = rv[rf[0][0]], rv[rf[0][1]], rv[rf[0][2]]
+    normal_x = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])
+    if normal_x * side < 0.0:
+        rf = [(f[0], f[2], f[1], f[3]) for f in rf]
+    builder.add(rv, rf, SEAM, 0.0, False)
 
-def add_prism_xy(target: str, polygon_xy: list[tuple[float, float]], z0: float, z1: float,
-                 color: tuple[float, float, float], glow: float = 0.0) -> None:
-    n = len(polygon_xy)
-    verts = [(x, y, z0) for x, y in polygon_xy] + [(x, y, z1) for x, y in polygon_xy]
-    faces = [tuple(reversed(range(n))), tuple(range(n, 2 * n))]
-    for i in range(n):
-        j = (i + 1) % n
-        faces.append((i, j, n + j, n + i))
-    RUNTIME_PARTS[target].append((verts, faces, color, glow, False))
-
-
-def add_prism_yz(target: str, polygon_yz: list[tuple[float, float]], x0: float, x1: float,
-                 color: tuple[float, float, float], glow: float = 0.0) -> None:
-    n = len(polygon_yz)
-    verts = [(x0, y, z) for y, z in polygon_yz] + [(x1, y, z) for y, z in polygon_yz]
-    faces = [tuple(reversed(range(n))), tuple(range(n, 2 * n))]
-    for i in range(n):
-        j = (i + 1) % n
-        faces.append((i, j, n + j, n + i))
-    RUNTIME_PARTS[target].append((verts, faces, color, glow, False))
-
-
-def add_cylinder_x(target: str, x: float, y: float, z: float, radius: float, width: float,
-                   segments: int, color: tuple[float, float, float], glow: float = 0.0) -> None:
-    verts = []
-    for side in (-0.5, 0.5):
-        for i in range(segments):
-            a = 2.0 * math.pi * i / segments
-            verts.append((x + side * width, y + math.cos(a) * radius, z + math.sin(a) * radius))
-    faces = []
-    for i in range(segments):
-        j = (i + 1) % segments
-        faces.append((i, j, segments + j, segments + i))
-    faces.append(tuple(range(segments - 1, -1, -1)))
-    faces.append(tuple(range(segments, segments * 2)))
-    RUNTIME_PARTS[target].append((verts, faces, color, glow, False))
-
-
-def add_cylinder_y(target: str, x: float, y: float, z: float, radius: float, height: float,
-                   segments: int, color: tuple[float, float, float], glow: float = 0.0) -> None:
-    verts = []
-    for side in (-0.5, 0.5):
-        for i in range(segments):
-            a = 2.0 * math.pi * i / segments
-            verts.append((x + math.cos(a) * radius, y + side * height, z + math.sin(a) * radius))
-    faces = []
-    for i in range(segments):
-        j = (i + 1) % segments
-        faces.append((i, j, segments + j, segments + i))
-    faces.append(tuple(range(segments - 1, -1, -1)))
-    faces.append(tuple(range(segments, segments * 2)))
-    RUNTIME_PARTS[target].append((verts, faces, color, glow, False))
-
-
-def add_cylinder_z(target: str, x: float, y: float, z: float, radius: float, depth: float,
-                   segments: int, color: tuple[float, float, float], glow: float = 0.0) -> None:
-    verts = []
-    for side in (-0.5, 0.5):
-        for i in range(segments):
-            a = 2.0 * math.pi * i / segments
-            verts.append((x + math.cos(a) * radius, y + math.sin(a) * radius, z + side * depth))
-    faces = []
-    for i in range(segments):
-        j = (i + 1) % segments
-        faces.append((i, j, segments + j, segments + i))
-    faces.append(tuple(range(segments - 1, -1, -1)))
-    faces.append(tuple(range(segments, segments * 2)))
-    RUNTIME_PARTS[target].append((verts, faces, color, glow, False))
-
-
-def add_bar(target: str, a: tuple[float, float, float], b: tuple[float, float, float], thickness: float,
-            color: tuple[float, float, float], glow: float = 0.0) -> None:
-    ax, ay, az = a
-    bx, by, bz = b
-    dx, dy, dz = bx - ax, by - ay, bz - az
-    length = math.sqrt(dx * dx + dy * dy + dz * dz)
-    if length < 1e-8:
-        return
-    # A box oriented with its local long axis along a->b.
-    ux, uy, uz = dx / length, dy / length, dz / length
-    ref = (0.0, 1.0, 0.0) if abs(uy) < 0.92 else (1.0, 0.0, 0.0)
-    sx, sy, sz = (uy * ref[2] - uz * ref[1], uz * ref[0] - ux * ref[2], ux * ref[1] - uy * ref[0])
-    sl = math.sqrt(sx * sx + sy * sy + sz * sz) or 1.0
-    sx, sy, sz = sx / sl, sy / sl, sz / sl
-    tx, ty, tz = uy * sz - uz * sy, uz * sx - ux * sz, ux * sy - uy * sx
-    half = thickness * 0.5
-    verts = []
-    for along in (0.0, length):
-        for sign_s, sign_t in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-            verts.append((
-                ax + ux * along + sx * half * sign_s + tx * half * sign_t,
-                ay + uy * along + sy * half * sign_s + ty * half * sign_t,
-                az + uz * along + sz * half * sign_s + tz * half * sign_t,
-            ))
-    faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
-    RUNTIME_PARTS[target].append((verts, faces, color, glow, False))
-
-
-def add_panel(target: str, corners: list[tuple[float, float, float]], color: tuple[float, float, float],
-              glow: float = 0.0) -> None:
-    RUNTIME_PARTS[target].append((corners, [(0, 1, 2, 3)], color, glow, False))
-
-
-def add_smooth_panel(target: str, corners: list[tuple[float, float, float]], color: tuple[float, float, float],
-                     glow: float = 0.0) -> None:
-    RUNTIME_PARTS[target].append((corners, [(0, 1, 2, 3)], color, glow, True))
-
-
-def build_runtime_parts() -> None:
-    # Section: one articulated half-car. +Z points toward its cab.
-    add_box("Section", 0.0, 0.825, 5.55, 2.28, 0.95, 10.30, SILVER)
-    add_box("Section", 0.0, 1.27, 5.55, 2.30, 0.30, 10.30, GREEN)
-    add_box("Section", 0.0, 1.945, 5.50, 2.24, 1.05, 10.20, GLASS, 1.0)
-    add_box("Section", 0.0, 2.67, 5.55, 2.28, 0.40, 10.30, SILVER)
-    add_box("Section", 0.0, 2.545, 5.55, 2.30, 0.09, 10.30, GREEN)
-    add_box("Section", 0.0, 0.245, 5.65, 2.10, 0.25, 9.70, SKIRT)
-    add_box("Section", 0.0, 2.96, 5.55, 2.05, 0.18, 10.30, ROOF)
-
-    # Curved roofline: low-profile side arcs and chamfered equipment pods.  The
-    # profile runs right-to-left over the crown with outward-facing winding.
-    roof_profile = [(-0.90, 2.90), (-0.98, 2.98), (-0.72, 3.12), (0.0, 3.22), (0.72, 3.12), (0.98, 2.98), (0.90, 2.90)]
-    n_roof = len(roof_profile)
-    roof_verts = [(x, y, 1.0) for x, y in roof_profile] + [(x, y, 9.8) for x, y in roof_profile]
-    # Keep the end caps flat and separate from the smooth curved shell so the
-    # end-cap normals do not bleed into the roof profile.
-    RUNTIME_PARTS["Section"].append((
-        [(x, y, 1.0) for x, y in roof_profile],
-        [tuple(range(n_roof))], ROOF, 0.0, False,
-    ))
-    RUNTIME_PARTS["Section"].append((
-        [(x, y, 9.8) for x, y in roof_profile],
-        [tuple(reversed(range(n_roof)))], ROOF, 0.0, False,
-    ))
-    roof_faces = []
-    for i in range(n_roof):
-        j = (i + 1) % n_roof
-        roof_faces.append((i, n_roof + i, n_roof + j, j))
-    RUNTIME_PARTS["Section"].append((roof_verts, roof_faces, ROOF, 0.0, True))
-    for z in (3.5, 6.0, 8.4):
-        add_box("Section", 0.0, 3.28, z, 1.32, 0.22, 1.72, EQUIP)
-        add_box("Section", 0.0, 3.40, z, 1.04, 0.08, 1.38, ROOF)
-        for dx in (-0.45, 0.0, 0.45):
-            add_box("Section", dx, 3.445, z, 0.16, 0.025, 1.04, DARK)
-        for dz in (-0.46, 0.46):
-            add_box("Section", 0.0, 3.27, z + dz, 1.42, 0.12, 0.12, DARK)
-
-    # Type 8/9 cab nose: smooth taper to 1.90 m width, raked windshield, chamfers.
-    nose_stations = [
-        (10.70, 1.14, 0.35, 2.87),
-        (10.84, 1.08, 0.35, 2.74),
-        (10.98, 0.99, 0.37, 2.38),
-        (11.10, 0.95, 0.42, 1.45),
+    # Curved glass grid at a recessed depth; it carries the side curvature.
+    glass_rows = [1.48, 1.92, 2.36]
+    glass_cols = [z0 + 0.04, z0 + (z1 - z0) * 0.34, z0 + (z1 - z0) * 0.66, z1 - 0.04]
+    grid = [
+        [(side * (side_x(y) - 0.028), y, z) for z in glass_cols]
+        for y in glass_rows
     ]
-    nose_polys = []
-    for z, half_w, low_y, high_y in nose_stations:
-        nose_polys.append([(-half_w, low_y), (half_w, low_y), (half_w, high_y), (half_w * 0.78, high_y + 0.16), (-half_w * 0.78, high_y + 0.16), (-half_w, high_y)])
-    nose_verts = []
-    for station, polygon in zip(nose_stations, nose_polys):
-        nose_verts.extend((x, y, station[0]) for x, y in polygon)
-    nose_ring = len(nose_polys[0])
-    nose_faces = []
-    for i in range(len(nose_polys) - 1):
-        for j in range(nose_ring):
-            k = (j + 1) % nose_ring
-            nose_faces.append((i * nose_ring + j, i * nose_ring + k, (i + 1) * nose_ring + k, (i + 1) * nose_ring + j))
-    RUNTIME_PARTS["Section"].append((nose_verts, nose_faces, SILVER, 0.0, True))
-    front = nose_polys[-1]
-    center = (0.0, 1.62, 11.10)
-    for j in range(len(front)):
-        k = (j + 1) % len(front)
-        RUNTIME_PARTS["Section"].append((
-            [center, (front[j][0], front[j][1], 11.10), (front[k][0], front[k][1], 11.10)],
-            [(0, 1, 2)], SILVER, 0.0, False,
-        ))
-    add_box("Section", 0.0, 1.27, 11.115, 1.90, 0.27, 0.035, GREEN)
+    verts_g: List[Vec3] = []
+    for row in grid:
+        verts_g.extend(row)
+    cols = len(glass_cols)
+    faces_g: List[Tuple[int, ...]] = []
+    for i in range(len(glass_rows) - 1):
+        for j in range(cols - 1):
+            a = i * cols + j
+            b = i * cols + j + 1
+            c = (i + 1) * cols + j + 1
+            d = (i + 1) * cols + j
+            faces_g.append((a, b, c, d))
+    a, b, c = verts_g[faces_g[0][0]], verts_g[faces_g[0][1]], verts_g[faces_g[0][2]]
+    normal_x = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])
+    if normal_x * side < 0.0:
+        faces_g = [(f[0], f[3], f[2], f[1]) for f in faces_g]
+    builder.add(verts_g, faces_g, GLASS, 0.55, True)
 
-    # Raked windshield with surround and wiper.  The nose loft is convex: its
-    # frontmost Z over this span runs from 11.10 at y=1.47 to 10.86 at y=2.843.
-    # Keep the glazing and trim just ahead of that surface at every height.
-    add_panel("Section", [(-0.83, 1.47, 11.116), (0.83, 1.47, 11.116), (0.77, 2.26, 11.032), (-0.77, 2.26, 11.032)], WIND, 0.35)
-    add_bar("Section", (-0.90, 1.42, 11.122), (-0.83, 2.30, 11.032), 0.045, DARK)
-    add_bar("Section", (0.90, 1.42, 11.122), (0.83, 2.30, 11.032), 0.045, DARK)
-    add_bar("Section", (-0.90, 2.31, 11.022), (0.90, 2.31, 11.022), 0.045, DARK)
-    add_bar("Section", (-0.90, 1.42, 11.122), (0.90, 1.42, 11.122), 0.045, DARK)
-    add_bar("Section", (0.14, 1.53, 11.110), (0.52, 2.02, 11.050), 0.018, DARK)
 
-    # Destination sign housing on the raked brow, outside the nose loft.
-    add_panel("Section", [
-        (-0.84, 2.531, 11.008), (0.84, 2.531, 11.008),
-        (0.84, 2.789, 10.918), (-0.84, 2.789, 10.918),
-    ], DARK)
-    add_panel("Section", [
-        (-0.75, 2.557, 11.022), (0.75, 2.557, 11.022),
-        (0.75, 2.763, 10.942), (-0.75, 2.763, 10.942),
-    ], AMBER)
-    add_panel("Section", [
-        (-0.28, 2.777, 10.953), (0.28, 2.777, 10.953),
-        (0.28, 2.863, 10.899), (-0.28, 2.863, 10.899),
-    ], DARK)
-    add_panel("Section", [
-        (-0.25, 2.785, 10.974), (0.25, 2.785, 10.974),
-        (0.25, 2.855, 10.929), (-0.25, 2.855, 10.929),
-    ], LAMP, 1.0)
+def add_door_recess(builder: MeshBuilder, side: float, zc: float) -> None:
+    z0 = zc - DOOR_WIDTH * 0.5
+    z1 = zc + DOOR_WIDTH * 0.5
+    x_outer = side * 1.12
+    x_inner = side * 0.55
+    x_back = side * 0.55
+    # Dark vestibule back wall, roughly 0.57 m behind the outer skin.
+    builder.add_quad(
+        (x_back, DOOR_SILL, z0),
+        (x_back, DOOR_SILL, z1),
+        (x_back, DOOR_TOP, z1),
+        (x_back, DOOR_TOP, z0),
+        DARK,
+        desired_normal=(-side, 0.0, 0.0),
+    )
+    # Jambs and cavity sides.
+    for z_edge in (z0, z1):
+        builder.add_quad(
+            (x_inner, DOOR_SILL, z_edge),
+            (x_outer, DOOR_SILL, z_edge),
+            (x_outer, DOOR_TOP, z_edge),
+            (x_inner, DOOR_TOP, z_edge),
+            DARK,
+            desired_normal=(0.0, 0.0, -1.0 if z_edge == z0 else 1.0),
+        )
+    builder.add_quad(
+        (x_inner, DOOR_SILL, z0),
+        (x_outer, DOOR_SILL, z0),
+        (x_outer, DOOR_SILL, z1),
+        (x_inner, DOOR_SILL, z1),
+        DARK,
+        desired_normal=(0.0, 1.0, 0.0),
+    )
+    builder.add_quad(
+        (x_inner, DOOR_TOP, z0),
+        (x_outer, DOOR_TOP, z0),
+        (x_outer, DOOR_TOP, z1),
+        (x_inner, DOOR_TOP, z1),
+        DARK,
+        desired_normal=(0.0, -1.0, 0.0),
+    )
+    # Inset jamb trim, threshold and a slim green door header.
+    for z_edge in (z0 - 0.025, z1 + 0.025):
+        builder.add_box(side * 1.02, 1.38, z_edge, 0.22, 1.98, 0.06, SEAM)
+    builder.add_box(side * 1.02, DOOR_TOP + 0.035, zc, 0.22, 0.07, DOOR_WIDTH + 0.12, DARK)
+    builder.add_box(side * 1.03, DOOR_SILL - 0.025, zc, 0.20, 0.05, DOOR_WIDTH + 0.04, SEAM)
+    builder.add_box(side * 1.07, DOOR_SILL + 0.02, zc, 0.10, 0.04, DOOR_WIDTH - 0.12, SKIRT)
 
-    # Headlight bezels and lenses, held ahead of the frontmost nose face.
-    for x in (-0.72, 0.72):
-        add_cylinder_z("Section", x, 0.92, 11.132, 0.18, 0.06, 12, DARK)
-        add_cylinder_z("Section", x, 0.92, 11.170, 0.135, 0.018, 12, LAMP)
-    add_box("Section", 0.0, 0.55, 11.20, 0.34, 0.20, 0.18, DARK)
-    add_box("Section", 0.0, 0.55, 11.27, 0.22, 0.10, 0.06, EQUIP)
 
-    # Side windows: recessed glass panes with dark mullions and silver pillars.
+def add_wheel_well(builder: MeshBuilder, side: float) -> None:
+    for zc in (TRUCK - 0.38, TRUCK + 0.38):
+        builder.add_cylinder("x", (side * 0.72, 0.33, zc), 0.33, 0.20, 12, DARK)
+        builder.add_cylinder("x", (side * 0.72, 0.33, zc), 0.10, 0.24, 8, EQUIP)
+        builder.add_cylinder("x", (side * 0.72, 0.33, zc), 0.052, 0.27, 6, SEAM)
+    # Dark arch framing above the wheels and recessed backing behind them.
+    builder.add_box(side * 0.88, 0.72, TRUCK, 0.06, 0.08, 0.86, DARK)
+    builder.add_box(side * 0.56, 0.36, TRUCK, 0.03, 0.62, 0.84, DARK)
+    builder.add_box(side * 0.58, 0.37, TRUCK, 0.08, 0.18, 1.32, DARK)
+    builder.add_box(side * 0.60, 0.30, TRUCK - 0.38, 0.08, 0.28, 0.16, EQUIP)
+    builder.add_box(side * 0.60, 0.30, TRUCK + 0.38, 0.08, 0.28, 0.16, EQUIP)
+    builder.add_box(0.0, 0.42, TRUCK, 1.24, 0.14, 0.28, DARK)
+
+
+def add_roof_crown(builder: MeshBuilder) -> None:
+    ring_a = [(x, y, 1.0) for x, y in ROOF_PROFILE]
+    ring_b = [(x, y, 9.8) for x, y in ROOF_PROFILE]
+    # Traverse the crown rear-to-front so the geometric winding points outward.
+    builder.add_loft([ring_b, ring_a], ROOF, 0.0, True, close_ring=False, cap_start=False, cap_end=False)
+    builder.add_planar_polygon(ring_a, ROOF, 0.0, False, (0.0, 0.0, -1.0), center_fan=True)
+    builder.add_planar_polygon(ring_b, ROOF, 0.0, False, (0.0, 0.0, 1.0), center_fan=True)
+    # Blend the crown forward to the cab roof without adding another end-cap plane.
+    ring_c = [(x, y, 9.95) for x, y in ROOF_PROFILE]
+    builder.add_loft([ring_c, ring_b], ROOF, 0.0, True, close_ring=False, cap_start=False, cap_end=False)
+
+
+def add_fairing(builder: MeshBuilder, zc: float, length: float, width: float, top: float) -> None:
+    half_len = length * 0.5
+    stations = [
+        (-half_len, 0.42, 0.03),
+        (-half_len * 0.82, 0.72, 0.09),
+        (-half_len * 0.52, 0.94, 0.15),
+        (-half_len * 0.18, 1.0, 0.17),
+        (half_len * 0.18, 1.0, 0.17),
+        (half_len * 0.52, 0.94, 0.15),
+        (half_len * 0.82, 0.72, 0.09),
+        (half_len, 0.42, 0.03),
+    ]
+    base_y = 3.19
+    rings: List[List[Vec3]] = []
+    for dz, wf, hf in stations:
+        w = width * 0.5 * wf
+        top_y = base_y + (top - base_y) * (hf / 0.17)
+        rings.append([
+            (-w, base_y, zc + dz),
+            (-w * 1.03, base_y + 0.035, zc + dz),
+            (-w * 0.82, top_y - 0.025, zc + dz),
+            (-w * 0.42, top_y, zc + dz),
+            (0.0, top_y + 0.012, zc + dz),
+            (w * 0.42, top_y, zc + dz),
+            (w * 0.82, top_y - 0.025, zc + dz),
+            (w * 1.03, base_y + 0.035, zc + dz),
+            (w, base_y, zc + dz),
+        ])
+    builder.add_loft(rings, EQUIP, 0.0, True, close_ring=False, cap_start=True, cap_end=True)
+    for dx in (-0.30, 0.0, 0.30):
+        builder.add_box(dx, top - 0.002, zc, 0.13, 0.012, length * 0.56, DARK)
+
+
+def add_nose(builder: MeshBuilder) -> None:
+    rings = [cross_section_ring(z) for z in (9.95, 10.35, 10.70)]
+    builder.add_loft(rings, SILVER, 0.0, True, close_ring=True, cap_start=False, cap_end=False)
+
+    y_rows = [0.15, 0.34, 0.55, 0.76, 0.92, 1.12, 1.47, 2.32, 2.42, 2.53, 2.70, 2.93, 3.12, 3.22]
+    u_cols = [-1.0, -0.80, -0.55, -0.28, 0.0, 0.28, 0.55, 0.80, 1.0]
+    boundary_z = 10.70
+    grid: List[List[Vec3]] = []
+    for y in y_rows:
+        edge = edge_blend(y, 0.15, 3.22, 0.12)
+        row: List[Vec3] = []
+        for u in u_cols:
+            z = boundary_z + (front_center_z(y) - boundary_z) * (1.0 - u * u) * edge
+            x = u * half_width(y) * cab_scale(z)
+            row.append((x, y, z))
+        grid.append(row)
+    verts: List[Vec3] = []
+    for row in grid:
+        verts.extend(row)
+    cols = len(u_cols)
+    faces: List[Tuple[int, ...]] = []
+    for i in range(len(y_rows) - 1):
+        for j in range(cols - 1):
+            a = i * cols + j
+            b = i * cols + j + 1
+            c = (i + 1) * cols + j + 1
+            d = (i + 1) * cols + j
+            faces.append((a, b, c, d))
+    builder.add(verts, faces, SILVER, 0.0, True)
+
+    # Curved brow above the windshield.
+    brow_rows = [2.37, 2.48]
+    brow_verts: List[Vec3] = []
+    for y in brow_rows:
+        edge = edge_blend(y, 0.15, 3.22, 0.12)
+        for u in u_cols:
+            z = boundary_z + (front_center_z(y) - boundary_z) * (1.0 - u * u) * edge + 0.055
+            brow_verts.append((u * half_width(y) * cab_scale(z), y, z))
+    brow_faces: List[Tuple[int, ...]] = []
+    for j in range(cols - 1):
+        a, b = j, j + 1
+        c, d = cols + j + 1, cols + j
+        brow_faces.append((a, b, c, d))
+    builder.add(brow_verts, brow_faces, SILVER, 0.0, True)
+
+
+def add_windshield(builder: MeshBuilder) -> None:
+    y_rows = [1.47, 1.70, 1.95, 2.15, 2.32]
+    u_cols = [-1.0, -0.75, -0.50, -0.25, 0.0, 0.25, 0.50, 0.75, 1.0]
+    verts: List[Vec3] = []
+    for y in y_rows:
+        zc = front_center_z(y) + 0.04
+        for u in u_cols:
+            x = u * half_width(y) * 0.82
+            z = zc - 0.14 * u * u
+            verts.append((x, y, z))
+    cols = len(u_cols)
+    faces: List[Tuple[int, ...]] = []
+    for i in range(len(y_rows) - 1):
+        for j in range(cols - 1):
+            a = i * cols + j
+            b = i * cols + j + 1
+            c = (i + 1) * cols + j + 1
+            d = (i + 1) * cols + j
+            faces.append((a, b, c, d))
+    builder.add(verts, faces, WIND, 0.45, True)
+
+    # Rubber surround and raked A-pillars.
+    bottom_y = 1.47
+    top_y = 2.32
     for side in (-1.0, 1.0):
-        x_outer = side * 1.132
-        # Window panes between doors and at the cab end.
-        for z0, z1 in ((0.95, 1.82), (1.95, 3.12), (3.30, 4.20), (5.05, 5.60), (5.60, 6.25), (6.45, 7.15), (7.35, 8.20), (9.18, 10.25)):
+        x0 = side * half_width(bottom_y) * 0.82
+        z0 = front_center_z(bottom_y) + 0.04 - 0.14
+        x1 = side * half_width(top_y) * 0.82
+        z1 = front_center_z(top_y) + 0.04 - 0.14
+        builder.add_bar((x0, bottom_y, z0), (x1, top_y, z1), 0.045, DARK)
+    builder.add_bar((-0.86, 1.44, front_center_z(1.44) + 0.04), (0.86, 1.44, front_center_z(1.44) + 0.04), 0.045, DARK)
+    builder.add_bar((-0.84, 2.34, front_center_z(2.34) + 0.03), (0.84, 2.34, front_center_z(2.34) + 0.03), 0.045, DARK)
+    builder.add_bar((0.12, 1.54, front_center_z(1.54) + 0.085), (0.48, 2.02, front_center_z(2.02) + 0.075), 0.018, DARK)
+
+
+def add_front_details(builder: MeshBuilder) -> None:
+    # Amber destination sign box on the raked brow.
+    builder.add_quad(
+        (-0.88, 2.50, 10.965),
+        (0.88, 2.50, 10.965),
+        (0.88, 2.82, 10.905),
+        (-0.88, 2.82, 10.905),
+        DARK,
+        desired_normal=(0.0, 0.0, 1.0),
+    )
+    builder.add_quad(
+        (-0.82, 2.53, 10.990),
+        (0.82, 2.53, 10.990),
+        (0.82, 2.79, 10.940),
+        (-0.82, 2.79, 10.940),
+        AMBER,
+        0.85,
+        desired_normal=(0.0, 0.0, 1.0),
+    )
+
+    # Recessed lamp bezels and glowing lenses.
+    for x in (-0.72, 0.72):
+        builder.add_cylinder("z", (x, 0.92, 11.13), 0.18, 0.06, 10, DARK)
+        builder.add_cylinder("z", (x, 0.92, 11.17), 0.135, 0.02, 10, LAMP, 0.85)
+
+    # Curved lower apron/bumper loft along X.
+    x_stations = [-0.98, -0.86, -0.62, -0.30, 0.0, 0.30, 0.62, 0.86, 0.98]
+    rings: List[List[Vec3]] = []
+    for x in x_stations:
+        bulge = math.sqrt(max(0.0, 1.0 - (x / 1.0) ** 2))
+        zc = 11.03 + 0.13 * bulge
+        half_z = 0.055
+        y0, y1 = 0.35, 0.63
+        radius = 0.06
+        # Rounded rectangle in Y/Z, traversed CCW for outward winding.
+        pts = [
+            (y0 + radius, zc - half_z),
+            (y1 - radius, zc - half_z),
+            (y1, zc - half_z + radius),
+            (y1, zc + half_z - radius),
+            (y1 - radius, zc + half_z),
+            (y0 + radius, zc + half_z),
+            (y0, zc + half_z - radius),
+            (y0, zc - half_z + radius),
+        ]
+        rings.append([(x, y, z) for y, z in pts])
+    builder.add_loft(rings, DARK, 0.0, True, close_ring=True, cap_start=True, cap_end=True)
+
+    # Coupler tip at Z=11.30.
+    builder.add_box(0.0, 0.55, 11.19, 0.34, 0.20, 0.16, DARK)
+    builder.add_box(0.0, 0.55, 11.27, 0.22, 0.10, 0.06, EQUIP)
+
+
+def add_side_details(builder: MeshBuilder) -> None:
+    for side in (-1.0, 1.0):
+        # Skirt and belt trim following the side envelope.
+        builder.add_bar((side * 1.075, 0.22, 0.45), (side * 1.075, 0.22, 9.90), 0.05, SKIRT)
+        builder.add_bar((side * 1.115, 1.44, 0.45), (side * 1.115, 1.44, 9.90), 0.025, SEAM)
+        # Side destination sign housing.
+        builder.add_box(side * 1.042, 2.68, 5.60, 0.022, 0.28, 1.74, DARK)
+        builder.add_box(side * 1.057, 2.68, 5.60, 0.008, 0.22, 1.70, AMBER, 0.75)
+        # Cab side window on the tapered nose.
+        z0, z1 = 9.78, 10.32
+        y0, y1 = 1.50, 2.30
+        cols = [z0, (z0 + z1) * 0.5, z1]
+        rows = [y0, (y0 + y1) * 0.5, y1]
+        verts: List[Vec3] = []
+        for y in rows:
             zc = (z0 + z1) * 0.5
-            add_box("Section", x_outer, 1.945, zc, 0.018, 0.90, z1 - z0, GLASS, 1.0)
-            add_box("Section", side * 1.136, 1.945, z0, 0.022, 0.98, 0.055, DARK)
-            add_box("Section", side * 1.136, 1.945, z1, 0.022, 0.98, 0.055, DARK)
-        for z in (0.88, 4.24, 5.60, 7.18, 10.28):
-            add_box("Section", side * 1.138, 1.945, z, 0.024, 1.05, 0.085, SILVER)
-        # Paired bi-parting doors with recessed threshold and glass.
-        for z in (2.60, 8.90):
-            add_box("Section", side * 1.137, 1.38, z, 0.020, 1.98, 1.25, DOOR)
-            add_box("Section", side * 1.141, 1.38, z - 0.315, 0.010, 1.96, 0.60, DOOR)
-            add_box("Section", side * 1.141, 1.38, z + 0.315, 0.010, 1.96, 0.60, DOOR)
-            add_box("Section", side * 1.145, 1.38, z, 0.010, 1.98, 0.045, SEAM)
-            add_box("Section", side * 1.144, 1.93, z - 0.315, 0.008, 0.50, 0.42, GLASS, 0.6)
-            add_box("Section", side * 1.144, 1.93, z + 0.315, 0.008, 0.50, 0.42, GLASS, 0.6)
-            add_box("Section", side * 1.137, 0.385, z, 0.024, 0.035, 1.27, SEAM)
-            add_box("Section", side * 1.145, 0.50, z - 0.16, 0.008, 0.06, 0.08, LAMP)
-            add_box("Section", side * 1.145, 0.50, z + 0.16, 0.008, 0.06, 0.08, LAMP)
+            x = side * (side_x(y) * cab_scale(zc) - 0.022)
+            for z in cols:
+                verts.append((x, y, z))
+        faces = []
+        for i in range(len(rows) - 1):
+            for j in range(len(cols) - 1):
+                a = i * len(cols) + j
+                b = i * len(cols) + j + 1
+                c = (i + 1) * len(cols) + j + 1
+                d = (i + 1) * len(cols) + j
+                faces.append((a, b, c, d))
+        a, b, c = verts[faces[0][0]], verts[faces[0][1]], verts[faces[0][2]]
+        nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])
+        if nx * side < 0.0:
+            faces = [(f[0], f[3], f[2], f[1]) for f in faces]
+        builder.add(verts, faces, GLASS, 0.55, True)
 
-        # Side destination sign housing aligned with signGeo().
-        add_box("Section", side * 1.136, 2.68, 5.60, 0.018, 0.28, 1.74, DARK)
-        add_box("Section", side * 1.144, 2.68, 5.60, 0.008, 0.22, 1.70, AMBER)
 
-        # Side sill / skirt trim.
-        add_box("Section", side * 1.130, 0.20, 5.55, 0.038, 0.13, 9.90, DARK)
-        add_box("Section", side * 1.138, 1.45, 5.55, 0.018, 0.035, 9.90, SILVER)
+def build_section() -> MeshBuilder:
+    builder = MeshBuilder()
+    add_side_shell(builder, -1.0)
+    add_side_shell(builder, 1.0)
+    add_roof_crown(builder)
+    for zc in (3.3, 6.0, 8.5):
+        add_fairing(builder, zc, 1.72, 1.32, 3.37)
+    add_nose(builder)
+    add_windshield(builder)
+    add_front_details(builder)
+    add_side_details(builder)
 
-    # Outer bogie at Z=7.40 with 12-sided wheels, hubs and side frames.
-    bogie_z = 7.40
-    for x in (-0.72, 0.72):
-        for dz in (-0.38, 0.38):
-            add_cylinder_x("Section", x, 0.33, bogie_z + dz, 0.33, 0.20, 12, DARK)
-            add_cylinder_x("Section", x, 0.33, bogie_z + dz, 0.10, 0.24, 12, EQUIP)
     for side in (-1.0, 1.0):
-        add_box("Section", side * 0.92, 0.37, bogie_z, 0.10, 0.18, 1.32, DARK)
-        add_box("Section", side * 0.96, 0.30, bogie_z - 0.38, 0.08, 0.28, 0.16, EQUIP)
-        add_box("Section", side * 0.96, 0.30, bogie_z + 0.38, 0.08, 0.28, 0.16, EQUIP)
-    add_box("Section", 0.0, 0.42, bogie_z, 1.55, 0.14, 0.28, DARK)
+        for z0, z1 in WINDOW_SPANS:
+            add_curved_window(builder, side, z0, z1)
+        for zc in DOOR_CENTRES:
+            add_door_recess(builder, side, zc)
+        add_wheel_well(builder, side)
 
-    # Joint: ribbed bellows, continuous recessed core, centre bogie, roof mounts,
-    # and diamond pantograph.  The core spans both section rear ends (Z=±0.40)
-    # and overlaps beyond them so side rays never see through the joint on a
-    # sharp Green-D bend.
-    add_box("Joint", 0.0, 1.675, 0.0, 1.92, 2.50, 1.72, DARK)
+    # Floor and rear end wall.
+    builder.add_quad(
+        (-0.97, 0.15, SECTION_START),
+        (0.97, 0.15, SECTION_START),
+        (0.97, 0.15, 9.95),
+        (-0.97, 0.15, 9.95),
+        SKIRT,
+        desired_normal=(0.0, -1.0, 0.0),
+    )
+    rear_outline = [(0.0, 0.15)]
+    rear_outline.extend(SIDE_PROFILE)
+    rear_outline.extend(((-x, y) for x, y in reversed(SIDE_PROFILE)))
+    builder.add_planar_polygon(
+        [(x, y, SECTION_START) for x, y in rear_outline],
+        SILVER,
+        0.0,
+        False,
+        (0.0, 0.0, -1.0),
+        center_fan=True,
+    )
+    return builder
+
+
+def build_joint() -> MeshBuilder:
+    builder = MeshBuilder()
+    # Continuous recessed core spanning both section rear ends.
+    core_profile = rounded_rect_points(2.04, 2.52, 0.06, 2)
+    core_zs = [-0.86, -0.64, -0.40, -0.20, 0.0, 0.20, 0.40, 0.64, 0.86]
+    core_rings = [[(u, 1.68 + v, z) for u, v in core_profile] for z in core_zs]
+    builder.add_loft(core_rings, DARK, 0.0, True, close_ring=True, cap_start=True, cap_end=True)
+
+    # Ribbed bellows: rounded, tapered ribs instead of stacked boxes.
     for i in range(7):
         z = -0.40 + i * (0.80 / 6.0)
         width = 2.18 if i % 2 == 0 else 2.02
-        add_box("Joint", 0.0, 1.675, z, width, 2.50, 0.10, BELLOWS_A if i % 2 == 0 else BELLOWS_B)
+        rib_profile = rounded_rect_points(width, 2.50, 0.09, 1)
+        rings = [
+            [(u, 1.68 + v, z - 0.05) for u, v in rib_profile],
+            [(u, 1.68 + v, z + 0.05) for u, v in rib_profile],
+        ]
+        builder.add_loft(
+            rings,
+            BELLOWS_A if i % 2 == 0 else BELLOWS_B,
+            0.0,
+            True,
+            close_ring=True,
+            cap_start=True,
+            cap_end=True,
+        )
+
     for side in (-1.0, 1.0):
-        for i in range(9):
-            z = -0.55 + i * (1.10 / 8.0)
-            add_box("Joint", side * (1.10 if i % 2 == 0 else 1.04), 1.68, z, 0.030, 2.38, 0.050, DARK)
+        for i in range(8):
+            z = -0.55 + i * (1.10 / 7.0)
+            builder.add_box(side * 1.085, 1.68, z, 0.030, 2.38, 0.045, DARK)
+
     # Centre bogie under the joint.
-    for x in (-0.72, 0.72):
-        for dz in (-0.34, 0.34):
-            add_cylinder_x("Joint", x, 0.33, dz, 0.33, 0.20, 12, DARK)
-            add_cylinder_x("Joint", x, 0.33, dz, 0.10, 0.24, 12, EQUIP)
     for side in (-1.0, 1.0):
-        add_box("Joint", side * 0.91, 0.37, 0.0, 0.10, 0.18, 1.22, DARK)
-    add_box("Joint", 0.0, 0.42, 0.0, 1.48, 0.14, 0.26, DARK)
+        for zc in (-0.34, 0.34):
+            builder.add_cylinder("x", (side * 0.72, 0.33, zc), 0.33, 0.20, 12, DARK)
+            builder.add_cylinder("x", (side * 0.72, 0.33, zc), 0.10, 0.24, 8, EQUIP)
+        builder.add_box(side * 0.58, 0.37, 0.0, 0.08, 0.18, 1.22, DARK)
+    builder.add_box(0.0, 0.42, 0.0, 1.28, 0.14, 0.26, DARK)
+
     # Roof insulating mounts.
     for x in (-0.52, 0.52):
-        add_box("Joint", x, 3.10, 0.0, 0.22, 0.12, 0.86, DARK)
-        add_cylinder_y("Joint", x, 3.22, 0.0, 0.095, 0.18, 10, EQUIP)
+        builder.add_box(x, 3.10, 0.0, 0.22, 0.12, 0.86, DARK)
+        builder.add_cylinder("y", (x, 3.22, 0.0), 0.095, 0.18, 8, EQUIP)
+
     # Diamond/Z-arm pantograph, reaching Y=5.52 exactly.
     for x in (-0.48, 0.48):
-        add_bar("Joint", (x, 3.24, 0.45), (x, 4.34, -0.78), 0.045, PANTO)
-        add_bar("Joint", (x, 4.34, -0.78), (x, 5.48, 0.0), 0.045, PANTO)
-    add_bar("Joint", (-0.48, 3.24, -0.45), (0.48, 4.34, 0.78), 0.04, PANTO)
-    add_bar("Joint", (-0.48, 4.34, 0.78), (0.48, 3.24, -0.45), 0.04, PANTO)
-    add_bar("Joint", (-0.48, 4.34, -0.78), (0.48, 4.34, 0.78), 0.04, PANTO)
-    add_bar("Joint", (-0.48, 4.34, 0.78), (0.48, 4.34, -0.78), 0.04, PANTO)
-    add_box("Joint", 0.0, 5.48, 0.0, 1.56, 0.08, 0.12, PANTO)
-    add_box("Joint", 0.0, 5.5075, 0.0, 1.44, 0.025, 0.075, DARK)
+        builder.add_bar((x, 3.24, 0.45), (x, 4.34, -0.78), 0.045, PANTO)
+        builder.add_bar((x, 4.34, -0.78), (x, 5.48, 0.0), 0.045, PANTO)
+    builder.add_bar((-0.48, 3.24, -0.45), (0.48, 4.34, 0.78), 0.04, PANTO)
+    builder.add_bar((-0.48, 4.34, 0.78), (0.48, 3.24, -0.45), 0.04, PANTO)
+    builder.add_bar((-0.48, 4.34, -0.78), (0.48, 4.34, 0.78), 0.04, PANTO)
+    builder.add_bar((-0.48, 4.34, 0.78), (0.48, 4.34, -0.78), 0.04, PANTO)
+    builder.add_box(0.0, 5.48, 0.0, 1.56, 0.08, 0.12, PANTO)
+    builder.add_box(0.0, 5.5075, 0.0, 1.44, 0.025, 0.075, DARK)
+    return builder
 
 
-def build_with_blender() -> bool:
-    try:
-        import bpy
-        import bmesh  # noqa: F401
-    except Exception:
-        return False
-    try:
-        # Verify bpy is initialized before touching data blocks.
-        _ = bpy.data
-    except Exception:
-        return False
+def build_door_leaf() -> MeshBuilder:
+    builder = MeshBuilder()
+    width = DOOR_WIDTH * 0.5
+    height = DOOR_HEIGHT
+    thickness = 0.018
+    half_t = thickness * 0.5
+    radius = 0.065
+    outline = rounded_rect_points(width, height, radius, 2)
+    n = len(outline)
+    # Main panel: outward faces on both sides and a thin perimeter edge.
+    verts: List[Vec3] = []
+    for x in (-half_t, half_t):
+        for u, v in outline:
+            verts.append((x, v, u))
+    faces: List[Tuple[int, ...]] = []
+    # Center-fan faces on both sides.
+    center_neg = (-half_t, 0.0, 0.0)
+    center_pos = (half_t, 0.0, 0.0)
+    fan_verts = [center_neg] + [(-half_t, v, u) for u, v in outline] + [center_pos] + [(half_t, v, u) for u, v in outline]
+    for j in range(n):
+        k = (j + 1) % n
+        faces.append((0, 1 + k, 1 + j))
+        faces.append((n + 1, n + 2 + j, n + 2 + k))
+    # Perimeter edge between the two faces.
+    for j in range(n):
+        k = (j + 1) % n
+        faces.append((1 + j, 1 + k, n + 2 + k, n + 2 + j))
+    builder.add(fan_verts, faces, DOOR, 0.0, False)
 
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    mat = bpy.data.materials.new("TrolleyBody")
-    mat.use_nodes = True
-    nodes = mat.node_tree.nodes
-    links = mat.node_tree.links
-    bsdf = nodes.get("Principled BSDF")
-    bsdf.inputs["Roughness"].default_value = 0.34
-    bsdf.inputs["Metallic"].default_value = 0.25
-    attr_node = nodes.new("ShaderNodeVertexColor")
-    attr_node.layer_name = "Color"
-    links.new(attr_node.outputs["Color"], bsdf.inputs["Base Color"])
+    # Recessed-look glass on both sides.
+    glass_outline = rounded_rect_points(0.42, 0.72, 0.055, 1)
+    gn = len(glass_outline)
+    glass_center_y = 0.34
+    gv: List[Vec3] = []
+    for x in (-half_t - 0.001, half_t + 0.001):
+        gv.append((x, glass_center_y, 0.0))
+        for u, v in glass_outline:
+            gv.append((x, glass_center_y + v, u))
+    gf: List[Tuple[int, ...]] = []
+    for j in range(gn):
+        k = (j + 1) % gn
+        gf.append((0, 1 + k, 1 + j))
+        gf.append((gn + 1, gn + 2 + j, gn + 2 + k))
+    builder.add(gv, gf, GLASS, 0.55, False)
 
-    for target in ("Section", "Joint"):
-        mesh = bpy.data.meshes.new(target + "Mesh")
-        obj = bpy.data.objects.new(target, mesh)
-        bpy.context.collection.objects.link(obj)
-        bm = bmesh.new()
-        part_records = []
-        for verts, faces, color, glow, smooth in RUNTIME_PARTS[target]:
-            base = len(bm.verts)
-            for vertex in verts:
-                bm.verts.new(to_blender(*vertex))
-            bm.verts.ensure_lookup_table()
-            for face in faces:
-                bm_face = bm.faces.new([bm.verts[base + idx] for idx in face])
-                bm_face.smooth = smooth
-            part_records.append((base, len(verts), len(faces), color, glow, smooth))
-        bm.normal_update()
-        bm.to_mesh(mesh)
-        bm.free()
-        mesh.update()
+    # Gasket strips around the glass on both faces.
+    gasket_y = 0.34
+    for x in (-half_t - 0.002, half_t + 0.002):
+        builder.add_quad((x, gasket_y - 0.37, -0.22), (x, gasket_y - 0.37, 0.22),
+                         (x, gasket_y - 0.35, 0.22), (x, gasket_y - 0.35, -0.22), DARK)
+        builder.add_quad((x, gasket_y + 0.35, -0.22), (x, gasket_y + 0.35, 0.22),
+                         (x, gasket_y + 0.37, 0.22), (x, gasket_y + 0.37, -0.22), DARK)
+        builder.add_quad((x, gasket_y - 0.35, -0.22), (x, gasket_y + 0.35, -0.22),
+                         (x, gasket_y + 0.35, -0.20), (x, gasket_y - 0.35, -0.20), DARK)
+        builder.add_quad((x, gasket_y - 0.35, 0.20), (x, gasket_y + 0.35, 0.20),
+                         (x, gasket_y + 0.35, 0.22), (x, gasket_y - 0.35, 0.22), DARK)
 
-        color_attr = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="CORNER")
-        try:
-            mesh.color_attributes.active_color = color_attr
-        except Exception:
-            pass
-        try:
-            mesh.color_attributes.active_color_index = mesh.color_attributes.find("Color")
-        except Exception:
-            pass
-        glow_attr = mesh.attributes.new(name="_GLOW", type="FLOAT", domain="CORNER")
-        # Vertex index -> part metadata. Blender preserves loop vertex indices.
-        part_by_vertex = []
-        for base, count, face_count, color, glow, smooth in part_records:
-            part_by_vertex.extend([(color, glow)] * count)
-        colors = []
-        glows = []
-        for poly in mesh.polygons:
-            for loop_index in poly.loop_indices:
-                vertex_index = mesh.loops[loop_index].vertex_index
-                color, glow = part_by_vertex[vertex_index]
-                colors.extend((color[0], color[1], color[2], 1.0))
-                glows.append(glow)
-        color_attr.data.foreach_set("color", colors)
-        glow_attr.data.foreach_set("value", glows)
-        mesh.materials.append(mat)
-
-        # Keep smooth normals on the curved roof, while leaving boxes and
-        # hard-edged parts crisp.  No bevel modifier is needed on small parts.
-        if any(record[-1] for record in part_records):
-            weighted = obj.modifiers.new(name="WeightedNormals", type="WEIGHTED_NORMAL")
-            weighted.keep_sharp = True
-            weighted.weight = 50
-
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        bpy.ops.export_scene.gltf(
-            filepath=str(OUT_PATH),
-            export_format="GLB",
-            export_yup=True,
-            export_apply=True,
-            export_attributes=True,
-            export_vertex_color="ACTIVE",
-            export_all_vertex_colors=True,
-            export_cameras=False,
-            export_lights=False,
-            export_animations=False,
-        )
-    except Exception as exc:
-        print(f"Blender glTF export failed ({exc}); using fallback writer")
-        return False
-    inspect_glb(OUT_PATH)
-    return True
-
-
-def _cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
-    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
-
-
-def _normal(a: tuple[float, float, float], b: tuple[float, float, float], c: tuple[float, float, float]) -> tuple[float, float, float]:
-    n = _cross((b[0] - a[0], b[1] - a[1], b[2] - a[2]), (c[0] - a[0], c[1] - a[1], c[2] - a[2]))
-    length = math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) or 1.0
-    return (n[0] / length, n[1] / length, n[2] / length)
-
-
-def _fallback_write_glb() -> None:
-    """Write a compact GLB with the same runtime contract if Blender cannot start."""
-    from array import array
-
-    gltf = {
-        "asset": {"version": "2.0", "generator": "Open Brookline trolley generator"},
-        "scene": 0,
-        "scenes": [{"name": "TrolleyScene", "nodes": [0, 1]}],
-        "nodes": [
-            {"name": "Section", "mesh": 0},
-            {"name": "Joint", "mesh": 1},
-        ],
-        "materials": [{
-            "name": "TrolleyBody",
-            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.25, "roughnessFactor": 0.34},
-            "extras": {"vertexColor": "Color", "roughness": 0.34, "metallic": 0.25},
-        }],
-        "meshes": [],
-        "buffers": [{"byteLength": 0}],
-        "bufferViews": [],
-        "accessors": [],
-    }
-    chunks: list[bytes] = []
-    byte_length = 0
-
-    def append_view(data: bytes, target: int | None = None) -> int:
-        nonlocal byte_length
-        pad = (-byte_length) % 4
-        if pad:
-            chunks.append(b"\x00" * pad)
-            byte_length += pad
-        offset = byte_length
-        chunks.append(data)
-        byte_length += len(data)
-        view = {"buffer": 0, "byteOffset": offset, "byteLength": len(data)}
-        if target is not None:
-            view["target"] = target
-        gltf["bufferViews"].append(view)
-        return len(gltf["bufferViews"]) - 1
-
-    def add_accessor(view: int, component: int, count: int, typ: str, minmax=None, normalized: bool = False) -> int:
-        accessor = {"bufferView": view, "componentType": component, "count": count, "type": typ}
-        if minmax:
-            accessor["min"], accessor["max"] = minmax
-        if normalized:
-            accessor["normalized"] = True
-        gltf["accessors"].append(accessor)
-        return len(gltf["accessors"]) - 1
-
-    for target in ("Section", "Joint"):
-        positions = []
-        normals = []
-        colors = []
-        glows = []
-        indices = []
-        smooth_triangles: set[tuple[tuple[float, float, float], ...]] = set()
-        for verts, faces, color, glow, smooth in RUNTIME_PARTS[target]:
-            if not smooth:
-                continue
-            for face in faces:
-                tris = [face] if len(face) == 3 else [(face[0], face[i], face[i + 1]) for i in range(1, len(face) - 1)]
-                for tri in tris:
-                    smooth_triangles.add(tuple(verts[idx] for idx in tri))
-        smooth_vertex_set: set[tuple[float, float, float]] = set()
-        for triangle in smooth_triangles:
-            smooth_vertex_set.update(triangle)
-        smooth_vertex_flags: list[bool] = []
-        vertex_cache: dict[tuple[tuple[float, float, float], tuple[float, float, float], bool], int] = {}
-        for verts, faces, color, glow, smooth in RUNTIME_PARTS[target]:
-            for face in faces:
-                if len(face) == 3:
-                    tris = [face]
-                else:
-                    tris = [(face[0], face[i], face[i + 1]) for i in range(1, len(face) - 1)]
-                for tri in tris:
-                    n = _normal(verts[tri[0]], verts[tri[1]], verts[tri[2]])
-                    for idx in tri:
-                        key = (verts[idx], (0.0, 0.0, 0.0) if smooth else n, smooth)
-                        vertex_index = vertex_cache.get(key)
-                        if vertex_index is None:
-                            vertex_index = len(positions)
-                            vertex_cache[key] = vertex_index
-                            positions.append(verts[idx])
-                            normals.append((0.0, 0.0, 0.0) if smooth else n)
-                            colors.append((color[0], color[1], color[2], 1.0))
-                            glows.append(glow)
-                            smooth_vertex_flags.append(smooth)
-                        indices.append(vertex_index)
-        if any(smooth_vertex_flags):
-            accum = [[0.0, 0.0, 0.0] for _ in positions]
-            for tri_start in range(0, len(indices), 3):
-                ia, ib, ic = indices[tri_start:tri_start + 3]
-                if (positions[ia], positions[ib], positions[ic]) not in smooth_triangles:
-                    continue
-                tri_normal = _normal(positions[ia], positions[ib], positions[ic])
-                for vertex_index in (ia, ib, ic):
-                    if positions[vertex_index] in smooth_vertex_set:
-                        accum[vertex_index][0] += tri_normal[0]
-                        accum[vertex_index][1] += tri_normal[1]
-                        accum[vertex_index][2] += tri_normal[2]
-            for i, normal in enumerate(normals):
-                if smooth_vertex_flags[i]:
-                    x, y, z = accum[i]
-                    length = math.sqrt(x * x + y * y + z * z) or 1.0
-                    normals[i] = (x / length, y / length, z / length)
-        pos_arr = array("f", (value for point in positions for value in point))
-        nor_arr = array("f", (value for normal in normals for value in normal))
-        col_arr = array("B", (round(value * 255) for color in colors for value in color))
-        glow_arr = array("f", glows)
-        idx_arr = array("H", indices)
-        pos_view = append_view(pos_arr.tobytes(), 34962)
-        nor_view = append_view(nor_arr.tobytes(), 34962)
-        col_view = append_view(col_arr.tobytes(), 34962)
-        glow_view = append_view(glow_arr.tobytes(), 34962)
-        idx_view = append_view(idx_arr.tobytes(), 34963)
-        mins = [min(point[axis] for point in positions) for axis in range(3)]
-        maxs = [max(point[axis] for point in positions) for axis in range(3)]
-        pos_acc = add_accessor(pos_view, 5126, len(positions), "VEC3", [mins, maxs])
-        nor_acc = add_accessor(nor_view, 5126, len(normals), "VEC3")
-        col_acc = add_accessor(col_view, 5121, len(colors), "VEC4", normalized=True)
-        glow_acc = add_accessor(glow_view, 5126, len(glows), "SCALAR")
-        idx_acc = add_accessor(idx_view, 5123, len(indices), "SCALAR")
-        gltf["meshes"].append({
-            "name": target + "Mesh",
-            "primitives": [{
-                "attributes": {"POSITION": pos_acc, "NORMAL": nor_acc, "COLOR_0": col_acc, "_GLOW": glow_acc},
-                "indices": idx_acc,
-                "material": 0,
-                "mode": 4,
-            }],
-        })
-
-    gltf["buffers"][0]["byteLength"] = byte_length
-    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    json_bytes += b" " * ((-len(json_bytes)) % 4)
-    bin_bytes = b"".join(chunks) + b"\x00" * ((-byte_length) % 4)
-    total = 12 + 8 + len(json_bytes) + 8 + len(bin_bytes)
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with OUT_PATH.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, total))
-        fh.write(struct.pack("<I4s", len(json_bytes), b"JSON"))
-        fh.write(json_bytes)
-        fh.write(struct.pack("<I4s", len(bin_bytes), b"BIN\x00"))
-        fh.write(bin_bytes)
-
-
-def inspect_glb(path: Path) -> None:
-    data = path.read_bytes()
-    if len(data) > 250 * 1024:
-        raise RuntimeError(f"GLB size {len(data)} exceeds 250 KiB")
-    magic, version, total = struct.unpack_from("<4sII", data, 0)
-    if magic != b"glTF" or version != 2 or total != len(data):
-        raise RuntimeError("invalid GLB header")
-    json_len, json_type = struct.unpack_from("<I4s", data, 12)
-    if json_type != b"JSON":
-        raise RuntimeError("missing JSON chunk")
-    doc = json.loads(data[20:20 + json_len].decode("utf-8"))
-    bin_offset = 20 + json_len
-    bin_len, bin_type = struct.unpack_from("<I4s", data, bin_offset)
-    binary = data[bin_offset + 8:bin_offset + 8 + bin_len]
-    accessors = doc.get("accessors", [])
-    views = doc.get("bufferViews", [])
-
-    def read_accessor(index: int):
-        acc = accessors[index]
-        view = views[acc["bufferView"]]
-        count = acc["count"]
-        comps = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[acc["type"]]
-        dtype = {5126: "<f4", 5123: "<u2", 5125: "<u4", 5121: "u1"}[acc["componentType"]]
-        start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
-        raw = binary[start:start + count * comps * np_dtype_size(acc["componentType"])]
-        arr = __import__("array").array
-        out = arr(dtype)
-        out.frombytes(raw)
-        return out, comps
-
-    def np_dtype_size(component: int) -> int:
-        return {5126: 4, 5123: 2, 5125: 4, 5121: 1}[component]
-
-    def bounds_for_mesh(mesh: dict):
-        mins = [float("inf")] * 3
-        maxs = [float("-inf")] * 3
-        tris = 0
-        attrs = set()
-        for prim in mesh.get("primitives", []):
-            attrs.update(prim.get("attributes", {}).keys())
-            pa = prim.get("attributes", {}).get("POSITION")
-            if pa is not None:
-                acc = accessors[pa]
-                for lo, hi in zip(acc["min"], acc["max"]):
-                    pass
-                mins = [min(a, b) for a, b in zip(mins, acc["min"])]
-                maxs = [max(a, b) for a, b in zip(maxs, acc["max"])]
-            if "indices" in prim:
-                tris += accessors[prim["indices"]]["count"] // 3
-            elif pa is not None:
-                tris += accessors[pa]["count"] // 3
-        return tris, mins, maxs, attrs
-
-    meshes = doc.get("meshes", [])
-    nodes = {n.get("name"): n for n in doc.get("nodes", [])}
-    for name in ("Section", "Joint"):
-        if name not in nodes:
-            raise RuntimeError(f"missing {name} node")
-        mesh = meshes[nodes[name]["mesh"]]
-        tris, mins, maxs, attrs = bounds_for_mesh(mesh)
-        limit = 4000 if name == "Section" else 1200
-        if tris > limit:
-            raise RuntimeError(f"{name} triangles {tris} exceed {limit}")
-        print(f"{name}: triangles={tris}, bbox min={[round(v, 4) for v in mins]}, max={[round(v, 4) for v in maxs]}, attrs={sorted(attrs)}")
-    print(f"GLB size: {len(data)} bytes ({len(data) / 1024:.1f} KiB)")
+    # Central seam and lower trim.
+    for x in (-half_t - 0.002, half_t + 0.002):
+        builder.add_quad((x, -height * 0.5 + 0.04, -0.012), (x, height * 0.5 - 0.04, -0.012),
+                         (x, height * 0.5 - 0.04, 0.012), (x, -height * 0.5 + 0.04, 0.012), SEAM)
+        builder.add_quad((x, -height * 0.5 + 0.06, -width * 0.42), (x, -height * 0.5 + 0.18, -width * 0.42),
+                         (x, -height * 0.5 + 0.18, width * 0.42), (x, -height * 0.5 + 0.06, width * 0.42), SEAM)
+    return builder
 
 
 def main() -> None:
-    build_runtime_parts()
-    if not build_with_blender():
-        _fallback_write_glb()
-        inspect_glb(OUT_PATH)
+    mesh_builders = {
+        "Section": build_section(),
+        "Joint": build_joint(),
+        "DoorLeaf": build_door_leaf(),
+    }
+    node_specs = {
+        "Section": {"children": ["DoorLeaf"]},
+        "Joint": {},
+        "DoorLeaf": {},
+    }
+    build_and_write_glb(
+        OUT_PATH,
+        mesh_builders,
+        node_specs,
+        ["Section", "Joint"],
+        "TrolleyBody",
+        "Open Brookline trolley generator",
+        metallic=0.25,
+        roughness=0.34,
+        max_bytes=MAX_BYTES,
+    )
+    inspect_glb(OUT_PATH, ("Section", "Joint", "DoorLeaf"), MAX_BYTES, ("Section", "Joint"))
 
 
 if __name__ == "__main__":

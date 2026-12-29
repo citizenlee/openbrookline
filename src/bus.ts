@@ -5,6 +5,9 @@ import { ENV } from './env';
 import { carContact, contactPlane } from './contact';
 import { mergeGeos } from './ride';
 import { BUS_HALF_LENGTH, type BusBox } from './vehicleLanes';
+import { loadBusModel } from './busModel';
+import { swapModel } from './vehicleModel';
+import { BUS_DOORS, doorLeafMatrix, doorTiming, type DoorAnchor } from './transitDoors';
 
 // Illustrative MBTA Route 66 buses: silver/white body with the MBTA yellow
 // stripe, dark windows, amber destination signs and lamps that glow at dusk,
@@ -70,12 +73,26 @@ function busGeo() {
     parts.push(box(.47, .235, .055, s * .9, .84, 5.86, DARK)); // headlight housing
     parts.push(box(.38, .17, .048, s * .9, .84, -5.86, DARK)); // taillight housing
   }
-  // Doors on the right side (local -x when +z is forward).
-  for (const z of [-.52, 4.72]) {
-    parts.push(box(.052, 2.27, 1.04, -1.26, 1.43, z, DOOR, .6));
-    parts.push(box(.024, 2.27, .05, -1.29, 1.43, z, SEAM));
-  }
+  // Door recesses are cut into the GLB body; the leaves render as instances.
   return mergeParts(parts);
+}
+
+function doorLeafGeo(kind: 'front' | 'rear') {
+  const g = new THREE.BoxGeometry(.018, BUS_DOORS.height, BUS_DOORS.width * .5);
+  const pos = g.getAttribute('position');
+  const col = new Float32Array(pos.count * 3), glow = new Float32Array(pos.count);
+  const door = new THREE.Color(DOOR), seam = new THREE.Color(SEAM), glass = new THREE.Color(GLASS);
+  const glassY = kind === 'front' ? .30 : .34;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i), z = pos.getZ(i);
+    const isGlass = Math.abs(z) < BUS_DOORS.width * .17 && Math.abs(y - glassY) < (kind === 'front' ? .40 : .44);
+    const color = isGlass ? glass : Math.abs(y) > BUS_DOORS.height * .44 ? seam : door;
+    col[i * 3] = color.r; col[i * 3 + 1] = color.g; col[i * 3 + 2] = color.b;
+    glow[i] = isGlass ? .55 : 0;
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aGlow', new THREE.Float32BufferAttribute(glow, 1));
+  return g;
 }
 
 function signTexture() {
@@ -146,6 +163,7 @@ export function buses(ground: Ground) {
   signs.name = 'bus-signs';
   const signRow = new THREE.InstancedBufferAttribute(new Float32Array(CAP), 1);
   signs.geometry.setAttribute('aRow', signRow);
+  let loaded = false;
 
   const lampMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const lamps = new THREE.InstancedMesh(lampGeo(), lampMat, CAP);
@@ -162,12 +180,35 @@ export function buses(ground: Ground) {
   contact.count = 0; contact.frustumCulled = false;
   contact.name = 'bus-contact';
 
-  group.add(mesh, signs, lamps, tails, contact);
+  const frontDoors = new THREE.InstancedMesh(doorLeafGeo('front'), bodyMat, CAP * 2);
+  frontDoors.count = 0; frontDoors.frustumCulled = false; frontDoors.castShadow = frontDoors.receiveShadow = false;
+  frontDoors.name = 'bus-front-door-leaves';
+  const rearDoors = new THREE.InstancedMesh(doorLeafGeo('rear'), bodyMat, CAP * 2);
+  rearDoors.count = 0; rearDoors.frustumCulled = false; rearDoors.castShadow = rearDoors.receiveShadow = false;
+  rearDoors.name = 'bus-rear-door-leaves';
+
+  group.add(mesh, signs, lamps, tails, contact, frontDoors, rearDoors);
+
+  void loadBusModel().then((model) => {
+    if (!model) return;
+    swapModel(
+      { body: model.body, frontDoorLeaf: model.frontDoorLeaf, rearDoorLeaf: model.rearDoorLeaf },
+      { body: mesh, frontDoorLeaf: frontDoors, rearDoorLeaf: rearDoors },
+      model.materials,
+      bodyMat,
+    );
+    loaded = true;
+  });
 
   const pose = new THREE.Matrix4();
-  let n = 0;
+  const doorMatrix = new THREE.Matrix4();
+  let n = 0, nFront = 0, nRear = 0;
+  const doorSnapshots: Array<{
+    line: string; direction: number; run: number; stop: number; open: number; active: boolean;
+    side: number; anchors: DoorAnchor[];
+  }> = [];
 
-  function begin() { n = 0; boxes.length = 0; }
+  function begin() { n = 0; nFront = 0; nRear = 0; boxes.length = 0; doorSnapshots.length = 0; }
 
   function placePose(m: THREE.Matrix4, row: number) {
     if (n >= CAP) return;
@@ -178,7 +219,7 @@ export function buses(ground: Ground) {
     n++;
   }
 
-  function placeAt(r: Route, d: number, row: number, hidden: boolean, speed = 0) {
+  function placeAt(r: Route, d: number, row: number, hidden: boolean, speed = 0, runIndex = -1, stopIndex = -1, open = 0, active = false) {
     if (n >= CAP) return;
     if (!r.busPath) throw Error('Bus route has no matched road path');
     const {x:px, y:py, hx, hy} = r.busPath.at(d);
@@ -187,21 +228,38 @@ export function buses(ground: Ground) {
     if (hidden) return;
     pose.makeRotationY(Math.PI - heading).setPosition(px, ground(px, py) + .3, -py);
     placePose(pose, row);
+    const anchors: DoorAnchor[] = [];
+    for (const [zc, target] of [[BUS_DOORS.centers[0], frontDoors], [BUS_DOORS.centers[1], rearDoors]] as const) {
+      for (const half of [-1, 1]) {
+        doorLeafMatrix(pose, doorMatrix, BUS_DOORS, zc, -1, half, open, true);
+        target.setMatrixAt(target === frontDoors ? nFront++ : nRear++, doorMatrix);
+      }
+      const anchor = new THREE.Vector3(-1.31, BUS_DOORS.sill + .45, zc).applyMatrix4(pose);
+      const normal = new THREE.Vector3(-1, 0, 0).transformDirection(pose);
+      anchors.push({ x: anchor.x, y: anchor.y, z: anchor.z, nx: normal.x, ny: normal.y, nz: normal.z, side: -1, zLocal: zc });
+    }
+    doorSnapshots.push({ line: r.line, direction: row, run: runIndex, stop: stopIndex, open, active, side: -1, anchors });
   }
 
-  function place(r: Route, run: number[], now: number, hidden: boolean) {
-    const d = progress(r, run, now).d;
+  function place(r: Route, run: number[], now: number, hidden: boolean, runIndex = -1) {
+    const p = progress(r, run, now);
+    const d = p.d;
     const north = r.path[r.path.length - 1][1] > r.path[0][1];
     const speed = progress(r, run, now + .5).d - progress(r, run, now - .5).d;
-    placeAt(r, d, north ? 0 : 1, hidden, speed);
+    const timing = doorTiming(p.dwell, 6);
+    placeAt(r, d, north ? 0 : 1, hidden, speed, runIndex, p.i, timing.open, timing.active);
   }
 
   function end() {
     mesh.count = signs.count = lamps.count = tails.count = contact.count = n;
+    frontDoors.count = nFront;
+    rearDoors.count = nRear;
     mesh.instanceMatrix.needsUpdate = true;
     signs.instanceMatrix.needsUpdate = true;
     lamps.instanceMatrix.needsUpdate = true;
     tails.instanceMatrix.needsUpdate = true;
+    frontDoors.instanceMatrix.needsUpdate = true;
+    rearDoors.instanceMatrix.needsUpdate = true;
     signRow.needsUpdate = true;
     const on = ENV.uNight.value > .35 || ENV.uWet.value > .3 || ENV.uSnow.value > .3;
     lampMat.color.setScalar(on ? 3 : .95);
@@ -209,5 +267,5 @@ export function buses(ground: Ground) {
     signMat.color.setScalar(1 + .5 * ENV.uNight.value);
   }
 
-  return { group, boxes, begin, place, placeAt, end };
+  return { group, boxes, begin, place, placeAt, end, doorSnapshots, pose, ready: () => loaded };
 }

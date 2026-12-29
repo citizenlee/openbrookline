@@ -1,4 +1,4 @@
-import { position, times, dwellOf, type Service } from './timetable';
+import { position, times, dwellOf, type Route, type Service } from './timetable';
 // Simulated traffic: instanced cars that follow the directed street graph.
 // How many cars a street gets comes from MassDOT AADT (matched to OSM ways at
 // bake time) scaled by ESTIMATED hour-of-day, day-of-week and month profiles.
@@ -13,6 +13,9 @@ import { trolleys, type TrainBox } from './trolley';
 import { buses } from './bus';
 import type { LiveVehicle } from './liveTransit';
 import { carPose, laneCenters, overlapsBus, busGap, type BusBox } from './vehicleLanes';
+import { createPassengerBatch, PASSENGER_LOW_CAP, PASSENGER_CAP } from './transitPassengers';
+import { TransitBoarding, type BoardingVehicle } from './transitBoarding';
+import { doorAnchor, doorTiming, TROLLEY_DOORS, BUS_DOORS, type DoorTiming } from './transitDoors';
 
 type Ground = (x: number, y: number) => number;
 const SPEED: Record<string, number> = { motorway: 24, trunk: 18, trunk_link: 12, primary: 11, primary_link: 9, secondary: 11, secondary_link: 9, tertiary: 10, tertiary_link: 8, residential: 8.5, unclassified: 8.5, living_street: 5, service: 4.5 };
@@ -408,64 +411,83 @@ export class TrafficSim {
 // the right side of the road; Green Line C/D trolleys are animated from the
 // same timetable (see trolley.ts and bus.ts). Live MBTA positions are passed
 // into group.userData.schedule and replace the scheduled vehicles.
-export function transitVehicles(ground:Ground) {
+export function transitVehicles(ground:Ground,world?:{transit?:{platforms?:Array<{id:string;name?:string;c:number[]}>}}) {
   const group=new THREE.Group();
   const bus=buses(ground);
   group.add(bus.group);
   const rail=trolleys(ground);
   group.add(rail.group);
+  const passengers=createPassengerBatch(group as unknown as THREE.Scene);
+  const boarding=new TransitBoarding(group as unknown as THREE.Scene,passengers,(x,y,minLift)=>ground(x,y)+(minLift??0));
   group.userData.trains=rail.boxes;
   group.userData.buses=bus.boxes;
+  group.userData.passengers=passengers;
+  group.userData.boarding=boarding;
+  group.userData.transitDwells=()=>boarding.snapshotsReadonly();
+  group.userData.trolleyStates=()=>rail.doorSnapshots;
+  group.userData.boardingCount=()=>boarding.boardingCount();
+  group.userData.trolleyReady=()=>rail.ready();
+  group.userData.busReady=()=>bus.ready();
+  group.userData.busStates=()=>bus.doorSnapshots;
+  group.userData.setSurface=(surface:(x:number,y:number,minLift?:number)=>number)=>boarding.setSurface(surface);
+  group.userData.setQuality=(low:boolean)=>{boarding.setQuality(low);passengers.mesh.count=Math.min(passengers.mesh.count,low?PASSENGER_LOW_CAP:PASSENGER_CAP);};
 
   let elapsed=0,last=-1;
-  group.userData.schedule=(data:Service,day:number,minute:number,dt:number,eye:THREE.Vector3|null,tripTime?:number,live?:LiveVehicle[]|null)=>{
-    elapsed=last===minute?elapsed+dt:0;last=minute;
+  group.userData.schedule=(data:Service,day:number,minute:number,dt:number,eye:THREE.Vector3|null,tripTime?:number,live?:LiveVehicle[]|null,seek=false,quality='high',onboard=false)=>{
+    elapsed=seek||last!==minute?0:elapsed+dt;last=minute;
     const now=tripTime??(minute*60+elapsed);
     bus.begin();
     rail.begin();
-    if(live){
-      for(const v of live){
-        const r=data.routes[v.routeIndex];
-        if(!r)continue;
-        if(r.line==='66'){
-          bus.placeAt(r,v.d,v.row,!!eye&&Math.hypot(eye.x-v.x,eye.z+v.y)<20,v.speed);
-        }else{
-          if(eye&&Math.hypot(eye.x-v.x,eye.z+v.y)<1.5)continue;
-          rail.placeLive(r,v.d,v.row,1,false,v.speed);
-        }
-      }
-      for(const r of data.routes){
-        if(r.line!=='Green-D')continue;
-        for(const run of r.runs){
-          if(run[0]>now+dwellOf(r))break;
-          if(!(run[2]&(1<<day))||run[0]+times(r,run).at(-1)!<now)continue;
-          const p=position(r,run,now);
-          rail.place(r,run,now,!!eye&&Math.hypot(eye.x-p.x,eye.z+p.y)<1.5);
-        }
-      }
-      bus.end();
-      rail.end();
-      return;
+    boarding.begin();
+    boarding.setQuality(quality==='low');
+    boarding.setVisibility(quality==='low'?55:95);
+    const place = (r: Route, runIndex: number, stop: number, timing: DoorTiming,
+      x: number, y: number, draw: (hidden: boolean) => void) => {
+      const isBus = r.line === '66';
+      const states = isBus ? bus.doorSnapshots : rail.doorSnapshots;
+      const before = states.length;
+      draw(onboard && !!eye && Math.hypot(eye.x-x, eye.z+y) < (isBus ? 20 : 1.5));
+      // A hidden, overlapping or capacity-limited vehicle emitted no new pose.
+      if (!timing.active || states.length === before) return;
+      const matrix = isBus ? bus.pose.clone() : rail.sectionMatrices.at(-2)!;
+      const rearMatrix = isBus ? matrix : rail.sectionMatrices.at(-1)!;
+      const spec = isBus ? BUS_DOORS : TROLLEY_DOORS;
+      const { side, direction } = states[before];
+      const vehicle: BoardingVehicle = {
+        kind: isBus ? 'bus' : 'trolley', route:r, routeIndex:data.routes.indexOf(r), runIndex,
+        stopIndex:stop, stopName:r.stops[stop] ?? '', ...timing, vehicleMatrix:matrix, rearMatrix,
+        frontAnchor:doorAnchor(matrix, spec.centers[isBus ? 0 : 1], side, spec, isBus),
+        rearAnchor:doorAnchor(rearMatrix, spec.centers[1], isBus ? side : -side, spec, isBus),
+        side, line:r.line, direction,
+      };
+      boarding.add(vehicle,eye);
+    };
+    for (const v of live ?? []) {
+      const r = data.routes[v.routeIndex];
+      if (!r) continue;
+      // Hold open after one exchange until this vehicle leaves STOPPED_AT.
+      const duration = dwellOf(r);
+      const timing = doorTiming(v.stoppedAt >= 0 ? Math.max(1.1, duration - v.dwellElapsed) : 0, duration);
+      place(r, -1, v.stoppedAt, timing, v.x, v.y, hidden => {
+        if (r.line === '66') bus.placeAt(r,v.d,v.row,hidden,v.speed,-1,v.stoppedAt,timing.open,timing.active);
+        else rail.placeLive(r,v.d,v.row,1,hidden,v.speed,-1,v.stoppedAt,timing.open,timing.active,world);
+      });
     }
-    for(const r of data.routes){
-      if(r.line!=='66'){
-        for(const run of r.runs){
-          if(run[0]>now+dwellOf(r))break;
-          if(!(run[2]&(1<<day))||run[0]+times(r,run).at(-1)!<now)continue;
-          const p=position(r,run,now);
-          rail.place(r,run,now,!!eye&&Math.hypot(eye.x-p.x,eye.z+p.y)<1.5);
-        }
-        continue;
-      }
-      for(const run of r.runs){
-        if(run[0]>now+dwellOf(r))break;
-        if(!(run[2]&(1<<day))||run[0]+times(r,run).at(-1)!<now)continue;
-        const p=position(r,run,now);
-        bus.place(r,run,now,!!eye&&Math.hypot(eye.x-p.x,eye.z+p.y)<20);
+    for (const r of data.routes) {
+      if (live && r.line !== 'Green-D') continue;
+      for (const [runIndex,run] of r.runs.entries()) {
+        if (run[0] > now+dwellOf(r)) break;
+        if (!(run[2] & (1<<day)) || run[0]+times(r,run).at(-1)! < now) continue;
+        const p = position(r,run,now);
+        place(r, runIndex, p.i, doorTiming(p.dwell,dwellOf(r)), p.x, p.y, hidden => {
+          if (r.line === '66') bus.place(r,run,now,hidden,runIndex);
+          else rail.place(r,run,now,hidden,runIndex,world);
+        });
       }
     }
     bus.end();
     rail.end();
+    boarding.end(eye);
   };
   return group;
 }

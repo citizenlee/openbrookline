@@ -99,6 +99,8 @@ Open Brookline separates three kinds of information. The inspector badges, the *
 - **Road-class defaults: estimated.** The other 1,242 ways (mostly service roads) use a default AADT by OSM highway class.
 - **Hour, weekday and month profiles: estimated.** A typical urban pattern, normalised so the average day equals AADT.
 - **Vehicles: illustrative.** Cars are placed at the density those volumes imply near the camera (capped by the quality setting), and follow each other on the street graph. There are no signals or turns based on counts.
+- **Transit vehicle bodies and doors: illustrative.** The Green Line Type 8/9 and Route 66 bodies are generated GLB meshes with two-section articulation and curbside sliding leaves. Doorway centres, widths and sill heights are authored constants rather than surveyed dimensions. Scheduled doors use 12 s rail and 6 s bus dwells. Live C and 66 vehicles use their own MBTA STOPPED_AT reports, associated with the nearest stop along the directed route. One illustrative passenger exchange starts on observation and doors stay open until the status changes. Trolley platform side is estimated from the nearest mapped platform edge within 22 m, defaulting to travel-right. Bus doors always open travel-right.
+- **Boarding and alighting riders: illustrative.** Deterministic low-poly passengers walk between sidewalk/platform height and the vehicle threshold. Their identities, counts, clothing tints, stride phase and path lengths are seeded from route, run, stop and ordinal rather than observed passenger records. Terrain, street, sidewalk, track and platform meshes supply the rendered surface height.
 
 ### Construction signs (v0.3)
 

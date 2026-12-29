@@ -290,6 +290,8 @@ async function main() {
   let dow = 2; // 0 = Monday
   const defaultMinutes = 16 * 60 + 30;
   let minutes = defaultMinutes;
+  let transitTime: number | null = null;
+  let transitSeek = false;
   const sunDir = new THREE.Vector3(0, 1, 0);
   const monthSel = $<HTMLSelectElement>('#month'), dowSel = $<HTMLSelectElement>('#dow');
   monthSel.innerHTML = MONTHS.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
@@ -390,6 +392,7 @@ async function main() {
   function setQuality(q: Quality) {
     atmosphere.setQuality(q);
     if (traffic) traffic.cap = QUALITY[q].traffic;
+    fleet?.userData.setQuality?.(q === 'low');
     objects?.setPeopleCap(PEOPLE_CAP[q]);
     document.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((b) => b.classList.toggle('active', b.dataset.quality === q));
     updateHash();
@@ -1111,7 +1114,8 @@ async function main() {
     if (fleet) {
       fleet.visible=real&&traffic.enabled&&layerState.streets;
       const service=journeys.service();
-      if(service&&fleet.visible)fleet.userData.schedule(service,dow,minutes,dt,journeys.riding()?camera.position:null,journeys.seconds(),live);
+      if(service&&fleet.visible)fleet.userData.schedule(service,dow,minutes,dt,camera.position,transitTime??journeys.seconds(),transitTime===null?live:null,transitTime!==null||transitSeek,atmosphere.quality,journeys.riding());
+      transitSeek = false;
     }
     if (traffic) {
       traffic.trains = fleet?.visible ? fleet.userData.trains : [];
@@ -1232,13 +1236,14 @@ async function main() {
     rideAt,
     get ride() { return ride; },
     get traffic() { return traffic; },
+    setTransitTime: (seconds: number | null) => { transitTime = seconds === null ? null : Math.max(0, seconds); return transitTime; },
     get objects() { return objects; },
     atmosphere,
     get buildings() { return buildings; },
     get footprints() { return footprints; },
     get roadNet() { return roadNet; },
     setDate: (m: number, d: number, dayOfWeek: number) => { leaveFollowNow(); month = m; day = d; dow = dayOfWeek; season = null; updateSun(); updateHash(); },
-    setTime: (min: number) => { leaveFollowNow(); minutes = min; ($('#time') as HTMLInputElement).value = String(min); updateSun(); updateHash(); },
+    setTime: (min: number) => { leaveFollowNow(); minutes = min; transitTime = null; transitSeek = true; ($('#time') as HTMLInputElement).value = String(min); updateSun(); updateHash(); },
     mode: () => mode,
     /** Simulated stopping distance (m) from v0 m/s with the brake held, using the live ride physics on the current street. */
     brakeTest: (kind: 'bike' | 'drive', weather: Weather, v0: number) => {
@@ -1269,6 +1274,11 @@ async function main() {
     trains: () => (fleet?.userData.trains ?? []) as TrainBox[],
     buses: () => (fleet?.userData.buses ?? []) as BusBox[],
     transitStatus: () => liveTransit.status(),
+    transitDwells: () => (fleet?.userData.transitDwells?.() ?? []) as unknown[],
+    transitReady: () => ({ timetable: !!journeys.service(), busPaths: (journeys.service()?.routes ?? []).filter((r) => r.line === '66').every((r) => !!r.busPath), glbs: { trolley: !!fleet?.userData.trolleyReady?.(), bus: !!fleet?.userData.busReady?.() }, boardingSurface: !!fleet?.userData.boardingReady }),
+    boardingCount: () => (fleet?.userData.boardingCount?.() ?? 0) as number,
+    busStates: () => (fleet?.userData.busStates?.() ?? []) as unknown[],
+    trolleyStates: () => (fleet?.userData.trolleyStates?.() ?? []) as unknown[],
     liveVehicles: () => liveTransit.vehicles(),
     pollLive: () => liveTransit.poll(),
     _three: { scene, renderer, sun, camera },
@@ -1313,7 +1323,7 @@ async function main() {
     await nextFrame();
     if (!transit) {
       transit = buildTransitLines(world, ground, streets.roadTop);
-      fleet = transitVehicles(ground);
+      fleet = transitVehicles(ground, world);
       transit.add(fleet);
       scene.add(transit);
     }
@@ -1384,6 +1394,8 @@ async function main() {
     ride ??= new RideControls(camera, canvas, ground, footprints, roadNet, world.roads, scene, surface);
     ride.getGrip = () => atmosphere.grip();
     traffic.surface = surface;
+    fleet?.userData.setSurface?.(surface);
+    if (fleet) fleet.userData.boardingReady = true;
     // Corner starts: bare asphalt or lane paint, off the crossings, and clear of poles and street furniture.
     let known: unknown, fixtures: { x: number; y: number }[] = [];
     const poles = () => {

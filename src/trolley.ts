@@ -5,6 +5,8 @@ import { ENV } from './env';
 import { carContact, contactPlane } from './contact';
 import { mergeGeos } from './ride';
 import { loadTrolleyModel } from './trolleyModel';
+import { swapModel } from './vehicleModel';
+import { TROLLEY_DOORS, doorLeafMatrix, doorTiming, type DoorAnchor } from './transitDoors';
 
 // Illustrative MBTA Green Line C/D trolleys: one articulated two-section car per
 // train, placed from the baked timetable. Geometry, livery, 2.30 m width and
@@ -12,6 +14,44 @@ import { loadTrolleyModel } from './trolleyModel';
 type Ground = (x: number, y: number) => number;
 
 export interface TrainBox { x: number; y: number; hx: number; hy: number; half: number; speed: number }
+
+export interface TrolleyDoorSnapshot {
+  line: string;
+  direction: number;
+  run: number;
+  stop: number;
+  open: number;
+  active: boolean;
+  side: number;
+  anchors: DoorAnchor[];
+}
+
+export const trolleyRow = (r: Route) => (r.line === 'Green-D' ? 2 : 0) + (r.path[r.path.length - 1][0] > r.path[0][0] ? 1 : 0);
+export const trolleySide = (r: Route, d: number, section: number, world?: { transit?: { platforms?: Array<{ id: string; name?: string; c: number[] }> } }) => {
+  const [sx, sy] = pointAt(r, d);
+  const [fx, fy] = pointAt(r, d + TRUCK), [rx, ry] = pointAt(r, d - TRUCK);
+  const hx = fx - rx, hy = fy - ry;
+  let platformDx = 0, platformDy = 0, best = Infinity;
+  for (const platform of world?.transit?.platforms ?? []) {
+    const points = platform.c;
+    for (let i = 0; i + 3 < points.length; i += 2) {
+      const ax = points[i], ay = points[i + 1], bx = points[i + 2], by = points[i + 3];
+      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
+      const u = Math.max(0, Math.min(1, ((sx - ax) * dx + (sy - ay) * dy) / l2));
+      const px = ax + dx * u, py = ay + dy * u;
+      const distance = Math.hypot(px - sx, py - sy);
+      if (distance < best && distance < 22) {
+        best = distance;
+        platformDx = px - sx;
+        platformDy = py - sy;
+      }
+    }
+  }
+  // Local +X = up × forward, i.e. travel-left in east/north coordinates.
+  // With no lateral platform evidence use travel-right (-X).
+  const side = hx * platformDy - hy * platformDx > 1e-5 ? 1 : -1;
+  return section < 0 ? -side : side;
+};
 
 const CAP_TRAINS = 24;
 const CAP_SECTIONS = CAP_TRAINS * 2;
@@ -96,13 +136,9 @@ function sectionGeo() {
     box(2.10, .25, 9.7, 0, .245, 5.65, SKIRT), // skirt y .12–.37
     box(.30, .18, .20, 0, .50, 11.20, DARK), // coupler
   ];
-  // pillars, doors and door seams on both sides
+  // pillars; doorway recesses and leaves are handled separately
   for (const s of [-1, 1]) {
     for (const z of [.9, 4.2, 5.6, 7.0, 10.3]) parts.push(box(.03, 1.05, .09, s * 1.13, 1.945, z, SILVER));
-    for (const z of [2.6, 8.9]) {
-      parts.push(box(.02, 2.02, 1.25, s * 1.138, 1.41, z, DOOR, .6));
-      parts.push(box(.02, 2.02, .04, s * 1.14, 1.41, z, SEAM));
-    }
   }
   for (const z of [6.5, 8.3]) for (const x of [-.72, .72]) parts.push(wheel(x, z));
   return mergeParts(parts);
@@ -123,6 +159,24 @@ function jointGeo() {
   }
   parts.push(box(1.55, .05, .10, 0, 5.495, 0, PANTO));
   return mergeParts(parts);
+}
+
+function doorLeafGeo() {
+  const g = new THREE.BoxGeometry(.018, TROLLEY_DOORS.height, TROLLEY_DOORS.width * .5);
+  const pos = g.getAttribute('position'), nor = g.getAttribute('normal');
+  const col = new Float32Array(pos.count * 3), glow = new Float32Array(pos.count);
+  const door = new THREE.Color(DOOR), seam = new THREE.Color(SEAM), glass = new THREE.Color(GLASS);
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i), z = pos.getZ(i);
+    const isGlass = Math.abs(z) < TROLLEY_DOORS.width * .17 && Math.abs(y - .32) < .34;
+    const color = isGlass ? glass : Math.abs(y) > TROLLEY_DOORS.height * .44 ? seam : door;
+    col[i * 3] = color.r; col[i * 3 + 1] = color.g; col[i * 3 + 2] = color.b;
+    glow[i] = isGlass ? .55 : 0;
+    if (!Number.isFinite(nor.getX(i))) nor.setXYZ(i, 1, 0, 0);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aGlow', new THREE.Float32BufferAttribute(glow, 1));
+  return g;
 }
 
 function signTexture() {
@@ -213,22 +267,28 @@ export function trolleys(ground: Ground) {
   signs.name = 'trolley-signs';
   const signRow = new THREE.InstancedBufferAttribute(new Float32Array(CAP_SECTIONS), 1);
   signs.geometry.setAttribute('aRow', signRow);
+  let loaded = false;
 
   const contact = new THREE.InstancedMesh(contactPlane(2.5, 10.8, .02).translate(0, 0, 5.6), carContact(), CAP_SECTIONS);
   contact.instanceMatrix = sections.instanceMatrix;
   contact.count = 0; contact.frustumCulled = false;
   contact.name = 'trolley-contact';
 
-  group.add(sections, joint, lamps, signs, contact);
+  const doors = new THREE.InstancedMesh(doorLeafGeo(), bodyMat, CAP_SECTIONS * 2 * 2 * 4);
+  doors.count = 0; doors.frustumCulled = false; doors.castShadow = doors.receiveShadow = false;
+  doors.name = 'trolley-door-leaves';
+
+  group.add(sections, joint, lamps, signs, contact, doors);
 
   void loadTrolleyModel().then((model) => {
     if (!model) return;
-    const oldSection = sections.geometry;
-    const oldJoint = joint.geometry;
-    sections.geometry = model.section;
-    joint.geometry = model.joint;
-    oldSection.dispose();
-    oldJoint.dispose();
+    swapModel(
+      { section: model.section, joint: model.joint, doorLeaf: model.doorLeaf },
+      { section: sections, joint, doorLeaf: doors },
+      model.materials,
+      bodyMat,
+    );
+    loaded = true;
   });
 
   const UP = new THREE.Vector3(0, 1, 0);
@@ -236,7 +296,13 @@ export function trolleys(ground: Ground) {
   const J = new THREE.Vector3(), F = new THREE.Vector3(), R = new THREE.Vector3();
   const m4 = new THREE.Matrix4();
   const frontCol = new THREE.Color(1, .94, .78), rearCol = new THREE.Color(.75, .012, .008);
-  let nSec = 0, nJoint = 0;
+  let nSec = 0, nJoint = 0, nDoor = 0;
+  const doorSnapshots: TrolleyDoorSnapshot[] = [];
+  const sectionMatrices: THREE.Matrix4[] = [];
+  const sectionSides: number[] = [];
+  const doorLeaves: Array<{ side: number; open: number }> = [];
+  const doorAnchors: DoorAnchor[][] = [];
+  const doorMatrix = new THREE.Matrix4();
 
   const lift = (x: number, y: number, out: THREE.Vector3) => out.set(x, ground(x, y) + .36, -y);
   const basis = (origin: THREE.Vector3, dx: number, dy: number, dz: number, out: THREE.Matrix4) => {
@@ -247,12 +313,40 @@ export function trolleys(ground: Ground) {
   };
 
   function begin() {
-    nSec = 0; nJoint = 0; boxes.length = 0;
+    nSec = 0; nJoint = 0; nDoor = 0; boxes.length = 0; doorSnapshots.length = 0; sectionMatrices.length = 0; sectionSides.length = 0; doorLeaves.length = 0; doorAnchors.length = 0;
   }
 
-  function placeAt(r: Route, centre: number, row: number, hidden: boolean, speed: number) {
+  function emitSection(r: Route, runIndex: number, stopIndex: number, row: number, open: number, side: number, active: boolean, matrix: THREE.Matrix4, front: boolean) {
+    sections.setMatrixAt(nSec, matrix);
+    sectionMatrices[nSec] = matrix.clone();
+    sectionSides[nSec] = side;
+    lamps.setMatrixAt(nSec, matrix); lamps.setColorAt(nSec, front ? frontCol : rearCol);
+    signs.setMatrixAt(nSec, matrix); signRow.setX(nSec, row);
+    nSec++;
+    const anchors: DoorAnchor[] = [];
+    for (const zc of TROLLEY_DOORS.centers) {
+      for (const leafSide of [-1, 1]) {
+        const leafOpen = leafSide === side ? open : 0;
+        for (const half of [-1, 1]) {
+          doorLeafMatrix(matrix, doorMatrix, TROLLEY_DOORS, zc, leafSide, half, leafOpen, false);
+          doors.setMatrixAt(nDoor++, doorMatrix);
+          doorLeaves.push({ side: leafSide, open: leafOpen });
+        }
+      }
+      const anchor = new THREE.Vector3(side * 1.18, TROLLEY_DOORS.sill + .45, zc).applyMatrix4(matrix);
+      const normal = new THREE.Vector3(side, 0, 0).transformDirection(matrix);
+      anchors.push({ x: anchor.x, y: anchor.y, z: anchor.z, nx: normal.x, ny: normal.y, nz: normal.z, side, zLocal: zc });
+    }
+    doorAnchors[nSec - 1] = anchors;
+    doorSnapshots.push({
+      line: r.line, direction: row, run: runIndex, stop: stopIndex,
+      open, active, side, anchors,
+    });
+  }
+
+  function placeAt(r: Route, centre: number, row: number, hidden: boolean, speed: number, runIndex = -1, stopIndex = -1, open = 0, side = -1, active = false, sign = 1) {
     const c = centre;
-    const [jx, jy] = pointAt(r, c), [fx, fy] = pointAt(r, c + TRUCK), [rx, ry] = pointAt(r, c - TRUCK);
+    const [jx, jy] = pointAt(r, c), [fx, fy] = pointAt(r, c + sign * TRUCK), [rx, ry] = pointAt(r, c - sign * TRUCK);
     lift(jx, jy, J); lift(fx, fy, F); lift(rx, ry, R);
     const hx = fx - rx, hy = fy - ry, hl = Math.hypot(hx, hy) || 1;
     const box: TrainBox = { x: jx, y: jy, hx: hx / hl, hy: hy / hl, half: HALF, speed };
@@ -264,75 +358,40 @@ export function trolleys(ground: Ground) {
     if (hidden || nSec + 2 > CAP_SECTIONS || nJoint >= CAP_TRAINS) return;
     // front section: origin J, +z towards F; rear section: origin J, +z towards R
     basis(J, F.x - J.x, F.y - J.y, F.z - J.z, m4);
-    sections.setMatrixAt(nSec, m4);
-    lamps.setMatrixAt(nSec, m4); lamps.setColorAt(nSec, frontCol);
-    signs.setMatrixAt(nSec, m4); signRow.setX(nSec, row);
-    nSec++;
+    const frontMatrix = m4.clone();
+    emitSection(r, runIndex, stopIndex, row, open, side, active, frontMatrix, true);
     basis(J, R.x - J.x, R.y - J.y, R.z - J.z, m4);
-    sections.setMatrixAt(nSec, m4);
-    lamps.setMatrixAt(nSec, m4); lamps.setColorAt(nSec, rearCol);
-    signs.setMatrixAt(nSec, m4); signRow.setX(nSec, row);
-    nSec++;
+    const rearMatrix = m4.clone();
+    emitSection(r, runIndex, stopIndex, row, open, -side, active, rearMatrix, false);
     // joint unit: origin J, +z along F-R
     basis(J, F.x - R.x, F.y - R.y, F.z - R.z, m4);
     joint.setMatrixAt(nJoint++, m4);
   }
 
-  function place(r: Route, run: number[], now: number, hidden: boolean) {
-    const d = progress(r, run, now).d;
-    const inbound = r.path[r.path.length - 1][0] > r.path[0][0];
-    const row = (r.line === 'Green-D' ? 2 : 0) + (inbound ? 1 : 0);
+  function place(r: Route, run: number[], now: number, hidden: boolean, runIndex = -1, world?: { transit?: { platforms?: Array<{ id: string; name?: string; c: number[] }> } }) {
+    const p = progress(r, run, now);
+    const d = p.d;
+    const row = trolleyRow(r);
     const speed = progress(r, run, now + .5).d - progress(r, run, now - .5).d;
-    placeAt(r, d - CENTRE_OFFSET, row, hidden, speed);
+    const timing = doorTiming(p.dwell, 12);
+    const side = trolleySide(r, d, 1, world);
+    placeAt(r, d - CENTRE_OFFSET, row, hidden, speed, runIndex, p.i, timing.open, side, timing.active);
   }
 
-  /**
-   * Place a live train centred on its reported distance along the route path.
-   * The timetable distance is a stop reference (shifted back by CENTRE_OFFSET),
-   * but a live GPS position is the vehicle itself. `sign` is +1 when travelling
-   * along increasing path distance and -1 when reversed.
-   */
-  function placeLive(r: Route, d: number, row: number, sign: number, hidden: boolean, speed: number) {
-    // A reversed vehicle still has its nose towards increasing path distance in
-    // the model; mirror the heading by placing the centre and flipping the
-    // forward direction through the row. The model's +z runs along the path
-    // tangent, so a reversed train is drawn with its nose at d - HALF.
-    if (sign < 0) {
-      // pointAt extrapolates; centre the car on d with the nose towards d - HALF
-      placeAtReversed(r, d, row, hidden, speed);
-      return;
-    }
-    placeAt(r, d, row, hidden, speed);
-  }
-
-  function placeAtReversed(r: Route, centre: number, row: number, hidden: boolean, speed: number) {
-    const c = Math.max(0, centre);
-    const [jx, jy] = pointAt(r, c), [fx, fy] = pointAt(r, c - TRUCK), [rx, ry] = pointAt(r, c + TRUCK);
-    lift(jx, jy, J); lift(fx, fy, F); lift(rx, ry, R);
-    const hx = fx - rx, hy = fy - ry, hl = Math.hypot(hx, hy) || 1;
-    const box: TrainBox = { x: jx, y: jy, hx: hx / hl, hy: hy / hl, half: HALF, speed };
-    if (boxes.some(b => trainOverlap(b, box))) return;
-    boxes.push(box);
-    if (hidden || nSec + 2 > CAP_SECTIONS || nJoint >= CAP_TRAINS) return;
-    basis(J, F.x - J.x, F.y - J.y, F.z - J.z, m4);
-    sections.setMatrixAt(nSec, m4);
-    lamps.setMatrixAt(nSec, m4); lamps.setColorAt(nSec, frontCol);
-    signs.setMatrixAt(nSec, m4); signRow.setX(nSec, row);
-    nSec++;
-    basis(J, R.x - J.x, R.y - J.y, R.z - J.z, m4);
-    sections.setMatrixAt(nSec, m4);
-    lamps.setMatrixAt(nSec, m4); lamps.setColorAt(nSec, rearCol);
-    signs.setMatrixAt(nSec, m4); signRow.setX(nSec, row);
-    nSec++;
-    basis(J, F.x - R.x, F.y - R.y, F.z - R.z, m4);
-    joint.setMatrixAt(nJoint++, m4);
+  // Live positions already represent the vehicle centre on a directed route.
+  function placeLive(r: Route, d: number, row: number, sign: number, hidden: boolean, speed: number,
+    runIndex = -1, stopIndex = -1, open = 0, active = false, world?: Parameters<typeof trolleySide>[3]) {
+    const side = active ? trolleySide(r, d, sign, world) : -1;
+    placeAt(r, d, row, hidden, speed, runIndex, stopIndex, open, side, active, sign);
   }
 
   function end() {
     sections.count = lamps.count = signs.count = contact.count = nSec;
     joint.count = nJoint;
+    doors.count = nDoor;
     sections.instanceMatrix.needsUpdate = true;
     joint.instanceMatrix.needsUpdate = true;
+    doors.instanceMatrix.needsUpdate = true;
     lamps.instanceMatrix.needsUpdate = true;
     signs.instanceMatrix.needsUpdate = true;
     if (lamps.instanceColor) lamps.instanceColor.needsUpdate = true;
@@ -342,5 +401,5 @@ export function trolleys(ground: Ground) {
     signMat.color.setScalar(1 + .5 * ENV.uNight.value);
   }
 
-  return { group, boxes, begin, place, placeAt, placeLive, end };
+  return { group, boxes, begin, place, placeAt, placeLive, end, doorSnapshots, sectionMatrices, sectionSides, doorLeaves, doorAnchors, ready: () => loaded };
 }
