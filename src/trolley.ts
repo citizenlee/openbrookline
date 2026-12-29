@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { progress, pointAt, trainOverlap, type Route } from './timetable';
 import { ENV } from './env';
 import { carContact, contactPlane } from './contact';
-import { mergeGeos } from './ride';
+import { transitGlazing, transitSign, transitLamp } from './busModel';
 import { loadTrolleyModel } from './trolleyModel';
 import { swapModel } from './vehicleModel';
 import { TROLLEY_DOORS, doorLeafMatrix, doorTiming, type DoorAnchor } from './transitDoors';
@@ -40,16 +40,20 @@ export const trolleySide = (r: Route, d: number, section: number, world?: { tran
       const u = Math.max(0, Math.min(1, ((sx - ax) * dx + (sy - ay) * dy) / l2));
       const px = ax + dx * u, py = ay + dy * u;
       const distance = Math.hypot(px - sx, py - sy);
-      if (distance < best && distance < 22) {
+      if (distance < best && distance < 6.5) {
         best = distance;
         platformDx = px - sx;
         platformDy = py - sy;
       }
     }
   }
+  // A corner beyond the platform end may belong to the other track.
+  // Reject a diagonal match when the nearest edge is more than a car
+  // half-width ahead or behind this cross-section.
+  const along = Math.abs(hx * platformDx + hy * platformDy) / (Math.hypot(hx, hy) || 1);
   // Local +X = up × forward, i.e. travel-left in east/north coordinates.
   // With no lateral platform evidence use travel-right (-X).
-  const side = hx * platformDy - hy * platformDx > 1e-5 ? 1 : -1;
+  const side = along <= 1.15 && hx * platformDy - hy * platformDx > 1e-5 ? 1 : -1;
   return section < 0 ? -side : side;
 };
 
@@ -125,13 +129,13 @@ function sectionGeo() {
   const parts: Part[] = [
     box(2.28, .95, 10.30, 0, .825, 5.55, SILVER), // lower body y .35–1.30
     box(2.30, .30, 10.32, 0, 1.27, 5.56, GREEN), // green stripe y 1.12–1.42
-    box(2.24, 1.05, 10.20, 0, 1.945, 5.50, GLASS, 1), // window band y 1.42–2.47
+    box(2.24, 1.05, 10.20, 0, 1.945, 5.50, GLASS, 0), // window band y 1.42–2.47
     box(2.28, .40, 10.25, 0, 2.67, 5.525, SILVER), // upper body y 2.47–2.87
     box(2.30, .09, 10.25, 0, 2.545, 5.525, GREEN), // upper green line y 2.50–2.59
     box(2.05, .18, 9.95, 0, 2.96, 5.425, ROOF), // roof y 2.87–3.05
     box(1.45, .26, 3.2, 0, 3.18, 6.2, EQUIP), // roof equipment y 3.05–3.31
     { g: noseGeo(), color: SILVER },
-    { g: new THREE.BoxGeometry(1.75, 1.0, .03).rotateX(-Math.atan(.15)).translate(0, 1.953, 11.07), color: WIND, glow: .35 },
+    { g: new THREE.BoxGeometry(1.75, 1.0, .03).rotateX(-Math.atan(.15)).translate(0, 1.953, 11.07), color: WIND, glow: 0 },
     box(1.92, .30, .04, 0, 1.27, 11.11, GREEN), // nose stripe
     box(2.10, .25, 9.7, 0, .245, 5.65, SKIRT), // skirt y .12–.37
     box(.30, .18, .20, 0, .50, 11.20, DARK), // coupler
@@ -171,7 +175,7 @@ function doorLeafGeo() {
     const isGlass = Math.abs(z) < TROLLEY_DOORS.width * .17 && Math.abs(y - .32) < .34;
     const color = isGlass ? glass : Math.abs(y) > TROLLEY_DOORS.height * .44 ? seam : door;
     col[i * 3] = color.r; col[i * 3 + 1] = color.g; col[i * 3 + 2] = color.b;
-    glow[i] = isGlass ? .55 : 0;
+    glow[i] = 0;
     if (!Number.isFinite(nor.getX(i))) nor.setXYZ(i, 1, 0, 0);
   }
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
@@ -210,20 +214,16 @@ function signTexture() {
 }
 
 function signGeo() {
-  const theta = -Math.atan(.5952);
   const parts = [
-    new THREE.PlaneGeometry(1.50, .24).rotateX(theta).translate(0, 2.66, 11.06),
-    new THREE.PlaneGeometry(1.70, .22).rotateY(Math.PI / 2).translate(1.158, 2.68, 5.6),
-    new THREE.PlaneGeometry(1.70, .22).rotateY(-Math.PI / 2).translate(-1.158, 2.68, 5.6),
+    transitSign(2.66, 10.9),
+    new THREE.PlaneGeometry(1.70, .22).rotateY(Math.PI / 2).translate(1.069, 2.68, 5.6),
+    new THREE.PlaneGeometry(1.70, .22).rotateY(-Math.PI / 2).translate(-1.069, 2.68, 5.6),
   ];
   return mergeGeometries(parts);
 }
 
 function lampGeo() {
-  const parts: THREE.BufferGeometry[] = [];
-  for (const x of [-.72, .72]) parts.push(new THREE.CircleGeometry(.15, 12).translate(x, .92, 11.20));
-  parts.push(new THREE.BoxGeometry(.5, .07, .03).rotateX(-Math.atan(.5952)).translate(0, 2.82, 11.02));
-  return mergeGeos(parts);
+  return transitLamp(.72, .92, 10.80, .70);
 }
 
 export function trolleys(ground: Ground) {
@@ -239,7 +239,7 @@ export function trolleys(ground: Ground) {
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.,.80,.52)*vGlow*uNight*.85;');
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.,.53,.21)*vGlow*uNight*.85;');
   };
 
   const sections = new THREE.InstancedMesh(sectionGeo(), bodyMat, CAP_SECTIONS);
@@ -280,6 +280,7 @@ export function trolleys(ground: Ground) {
 
   group.add(sections, joint, lamps, signs, contact, doors);
 
+  let syncGlass: (() => void) | undefined;
   void loadTrolleyModel().then((model) => {
     if (!model) return;
     swapModel(
@@ -288,6 +289,11 @@ export function trolleys(ground: Ground) {
       model.materials,
       bodyMat,
     );
+    syncGlass = transitGlazing(group, [
+      [sections, model.glass],
+      [doors, model.doorGlass],
+    ]);
+    syncGlass();
     loaded = true;
   });
 
@@ -374,7 +380,7 @@ export function trolleys(ground: Ground) {
     const row = trolleyRow(r);
     const speed = progress(r, run, now + .5).d - progress(r, run, now - .5).d;
     const timing = doorTiming(p.dwell, 12);
-    const side = trolleySide(r, d, 1, world);
+    const side = trolleySide(r, d - CENTRE_OFFSET, 1, world);
     placeAt(r, d - CENTRE_OFFSET, row, hidden, speed, runIndex, p.i, timing.open, side, timing.active);
   }
 
@@ -396,6 +402,7 @@ export function trolleys(ground: Ground) {
     signs.instanceMatrix.needsUpdate = true;
     if (lamps.instanceColor) lamps.instanceColor.needsUpdate = true;
     signRow.needsUpdate = true;
+    syncGlass?.();
     const on = ENV.uNight.value > .35 || ENV.uWet.value > .3 || ENV.uSnow.value > .3;
     lampMat.color.setScalar(on ? 3 : .95);
     signMat.color.setScalar(1 + .5 * ENV.uNight.value);

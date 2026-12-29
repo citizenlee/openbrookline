@@ -1,168 +1,230 @@
 import * as THREE from 'three';
+import { borrowClip, clonePerson, loadPerson, type PersonProto } from './blenderModels';
+import { contactMaterial, contactPlane, contactTexture } from './contact';
 
-export const PASSENGER_CAP = 48;
-export const PASSENGER_LOW_CAP = 24;
+// Boarding and alighting riders: the same rigged characters as the street pedestrians, from the same
+// loader cache, in a small pool. Who rides, and when, is illustrative (see transitBoarding.ts).
 
-export type PassengerPart = 'torso' | 'head' | 'upperArm' | 'lowerArm' | 'thigh' | 'shin' | 'shoe';
+/** Riders drawn at once. Each is a skinned character with its own mixer, so the pool stays small. */
+export const PASSENGER_CAP = 20;
+export const PASSENGER_LOW_CAP = 12;
+/** Longest animation step, so a slow frame does not make the gait jump. */
+const MAX_STEP = .05;
+const OUTFITS = 8;
 
-interface PartBox { part: PassengerPart; cx: number; cy: number; cz: number; w: number; h: number; d: number; color: number }
+/** The pram is left out: it would pass through the door frames. */
+export const RIDER_TYPES = ['young_professional', 'student', 'medical_female', 'older', 'resident'] as const;
+export type RiderType = typeof RIDER_TYPES[number];
 
-const PARTS: PartBox[] = [
-  { part: 'torso', cx: 0, cy: 1.18, cz: 0, w: .36, h: .48, d: .22, color: 0x51657b },
-  { part: 'head', cx: 0, cy: 1.60, cz: .01, w: .21, h: .25, d: .21, color: 0xc89572 },
-  { part: 'upperArm', cx: .25, cy: 1.25, cz: 0, w: .11, h: .29, d: .12, color: 0x455568 },
-  { part: 'lowerArm', cx: .25, cy: .97, cz: 0, w: .10, h: .27, d: .10, color: 0xc89572 },
-  { part: 'thigh', cx: .11, cy: .74, cz: 0, w: .15, h: .39, d: .16, color: 0x303b4a },
-  { part: 'shin', cx: .11, cy: .33, cz: 0, w: .12, h: .39, d: .13, color: 0x27313e },
-  { part: 'shoe', cx: .11, cy: .055, cz: .06, w: .14, h: .11, d: .27, color: 0x17191c },
-];
-
-const PART_ID: Record<PassengerPart, number> = {
-  torso: 0, head: 1, upperArm: 2, lowerArm: 3, thigh: 4, shin: 5, shoe: 6,
-};
-
-/** One merged, vertex-coloured low-poly human (~420 triangles). */
-export function passengerGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [], normals: number[] = [], colors: number[] = [], parts: number[] = [];
-  const gait: number[] = [];
-  const color = new THREE.Color();
-  const add = (source: THREE.BufferGeometry, part: PassengerPart, hex: number, mirror = 1) => {
-    const g = source.index ? source.toNonIndexed() : source;
-    const p = g.getAttribute('position'), n = g.getAttribute('normal');
-    const arm = part === 'upperArm' || part === 'lowerArm';
-    const leg = part === 'thigh' || part === 'shin' || part === 'shoe';
-    color.setHex(hex);
-    for (let i = 0; i < p.count; i++) {
-      positions.push(p.getX(i) * mirror, p.getY(i), p.getZ(i));
-      normals.push(n.getX(i) * mirror, n.getY(i), n.getZ(i));
-      colors.push(color.r, color.g, color.b);
-      parts.push(PART_ID[part]);
-      gait.push(arm ? 1.395 : .94, Math.sign(p.getX(i) * mirror) * (arm ? -.65 : leg ? .46 : 0));
-    }
-    g.dispose();
-  };
-  for (const box of PARTS) {
-    if (box.part === 'torso') {
-      add(new THREE.CylinderGeometry(.16, .20, .48, 8).translate(box.cx, box.cy, box.cz), box.part, box.color, 1);
-      continue;
-    }
-    if (box.part === 'head') {
-      add(new THREE.SphereGeometry(.135, 8, 5).translate(box.cx, box.cy, box.cz), box.part, box.color, 1);
-      continue;
-    }
-    for (const side of [-1, 1]) {
-      const make = () => new THREE.BoxGeometry(box.w, box.h, box.d).translate(side * box.cx, box.cy, box.cz);
-      add(make(), box.part, box.color, 1);
-    }
-  }
-  // Connect the shoulder and neck volumes into the limb assemblies.
-  const shoulder = new THREE.CylinderGeometry(.16, .21, .16, 6).rotateX(Math.PI / 2).translate(0, 1.43, 0);
-  add(shoulder, 'torso', 0x51657b, 1);
-  const neck = new THREE.CylinderGeometry(.065, .075, .12, 6).translate(0, 1.47, 0);
-  add(neck, 'head', 0xc89572, 1);
-  const hip = new THREE.CylinderGeometry(.15, .16, .18, 8).translate(0, .94, 0);
-  add(hip, 'torso', 0x303b4a, 1);
-  const hands = [[-1, 'lowerArm'], [1, 'lowerArm']] as const;
-  for (const [side, part] of hands) {
-    add(new THREE.SphereGeometry(.052, 5, 3).translate(side * .25, .81, .01), part, 0xc89572, 1);
-  }
-  const nose = new THREE.ConeGeometry(.025, .07, 4).rotateX(Math.PI / 2).translate(0, 1.59, .125);
-  add(nose, 'head', 0xb98566, 1);
-  add(new THREE.BoxGeometry(.24, .32, .12).translate(0, 1.18, -.16), 'torso', 0x354456, 1);
-  const shoe = new THREE.SphereGeometry(.085, 6, 3).scale(1.25, .65, 1.45).translate(.11, .055, .12);
-  add(shoe, 'shoe', 0x17191c, 1);
-  add(new THREE.SphereGeometry(.085, 6, 3).scale(1.25, .65, 1.45).translate(-.11, .055, .12), 'shoe', 0x17191c, 1);
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setAttribute('aPart', new THREE.Float32BufferAttribute(parts, 1));
-  geometry.setAttribute('aGait', new THREE.Float32BufferAttribute(gait, 2));
-  geometry.computeBoundingSphere();
-  return geometry;
-}
+/** Stable look for a rider: depends only on the seed. */
+export const riderLook = (seed: number) => ({
+  type: RIDER_TYPES[seed % RIDER_TYPES.length] as RiderType,
+  outfit: (seed >>> 8) % OUTFITS,
+});
 
 export interface PassengerInstance {
+  /** identity across frames */
+  key: string;
+  seed: number;
+  x: number;
+  /** height of the soles */
+  y: number;
+  z: number;
+  /** heading: local +Z (the way the character faces) turned about +Y */
+  yaw: number;
+  /** ground speed while walking, m/s */
+  speed: number;
+  /** 0 standing, 1 walking */
+  walk: number;
+  /** 0 to 1; drawn as a screen-door dissolve */
+  fade: number;
+  /** gait phase in radians, used to start the clips in step with the path */
   phase: number;
-  stride: number;
-  tint: number;
 }
 
-/** Single instanced rider batch with deterministic shader gait. */
-export function createPassengerBatch(scene: THREE.Scene) {
-  const geometry = passengerGeometry();
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .78, metalness: .02 });
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>
-attribute float aPart;
-attribute vec2 aGait;
-attribute float aPhase;
-attribute float aStride;
-attribute float aTint;
-varying float vPart;
-varying float vTint;`)
-      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
-float angle = sin(aPhase) * aStride * aGait.y;
-mat2 gait = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
-objectNormal.yz = gait * objectNormal.yz;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-vPart = aPart;
-vTint = aTint;
-vec2 pivot = vec2(aGait.x, 0.0);
-transformed.yz = pivot + gait * (position.yz - pivot);
-transformed.y += 0.018 * aStride * abs(sin(aPhase));`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>
-varying float vPart;
-varying float vTint;`)
-      .replace('#include <color_fragment>', `#include <color_fragment>
-diffuseColor.rgb *= mix(1.0, vTint, step(1.5, vPart));`);
-  };
-  material.customProgramCacheKey = () => 'ob-transit-passenger-v2';
-  const mesh = new THREE.InstancedMesh(geometry, material, PASSENGER_CAP);
-  mesh.count = 0;
-  mesh.frustumCulled = false;
-  mesh.castShadow = false;
-  mesh.receiveShadow = true;
-  mesh.name = 'transit-passengers';
-  const phase = new THREE.InstancedBufferAttribute(new Float32Array(PASSENGER_CAP), 1);
-  const stride = new THREE.InstancedBufferAttribute(new Float32Array(PASSENGER_CAP), 1);
-  const tint = new THREE.InstancedBufferAttribute(new Float32Array(PASSENGER_CAP), 1);
-  geometry.setAttribute('aPhase', phase);
-  geometry.setAttribute('aStride', stride);
-  geometry.setAttribute('aTint', tint);
-  scene.add(mesh);
+interface Gait { idle: THREE.AnimationClip | null; walk: THREE.AnimationClip; natural: number }
+interface Model { proto: PersonProto; gait: Gait }
+interface Actor {
+  type: RiderType;
+  outfit: number;
+  root: THREE.Object3D;
+  mixer: THREE.AnimationMixer;
+  idle: THREE.AnimationAction | null;
+  walk: THREE.AnimationAction;
+  natural: number;
+  fade: { value: number };
+  casts: boolean;
+  owned: { dispose(): void }[];
+}
 
-  const shadowGeometry = new THREE.CircleGeometry(.32, 12).rotateX(-Math.PI / 2);
-  const shadowMaterial = new THREE.MeshBasicMaterial({ color: 0x101214, transparent: true, opacity: .24, depthWrite: false });
-  const shadows = new THREE.InstancedMesh(shadowGeometry, shadowMaterial, PASSENGER_CAP);
+/** Every material of an actor gets its own dissolve uniform; all of them share one shader program per base material. */
+function ownMaterials(body: THREE.Object3D, fade: { value: number }): { dispose(): void }[] {
+  const owned: { dispose(): void }[] = [];
+  const copies = new Map<THREE.Material, THREE.Material>();
+  const own = (source: THREE.Material) => {
+    let copy = copies.get(source);
+    if (!copy) {
+      copy = source.clone();
+      copy.onBeforeCompile = (shader) => {
+        shader.uniforms.uFade = fade;
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform float uFade;')
+          .replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+if (uFade < .999 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) >= uFade) discard;`);
+      };
+      copy.customProgramCacheKey = () => 'ob-transit-rider';
+      copies.set(source, copy);
+      owned.push(copy);
+    }
+    return copy;
+  };
+  body.traverse((node) => {
+    const mesh = node as THREE.SkinnedMesh;
+    if (!mesh.isMesh) return;
+    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(own) : own(mesh.material);
+    if (mesh.isSkinnedMesh) owned.push(mesh.skeleton);
+  });
+  return owned;
+}
+
+/** Bounded pool of rigged riders. Without a browser (the Node checks) it only does the bookkeeping. */
+export function createPassengerBatch(scene: THREE.Object3D) {
+  const group = new THREE.Group();
+  group.name = 'transit-passengers';
+  scene.add(group);
+  const shadows = new THREE.InstancedMesh(contactPlane(.74, .94, .016), contactMaterial(contactTexture(1, .05, 1), .62), PASSENGER_CAP);
   shadows.count = 0;
   shadows.frustumCulled = false;
   shadows.name = 'transit-passenger-shadows';
-  scene.add(shadows);
+  group.add(shadows);
+
+  const canLoad = typeof window !== 'undefined';
+  let loading = false, settled = false;
+  const models = new Map<RiderType, Model>();
+  const active = new Map<string, Actor>();
+  const free: Actor[] = [];
+  const riders: PassengerInstance[] = [];
+  const decal = new THREE.Matrix4(), scale = new THREE.Vector3();
+
+  async function load() {
+    const protos = new Map<RiderType, PersonProto>();
+    await Promise.all(RIDER_TYPES.map((type) => loadPerson(type).then(
+      (proto) => { protos.set(type, proto); },
+      (error) => console.warn('Transit rider ' + type + ' unavailable', error),
+    )));
+    // The walkers ship a walk and the resident ships an idle. They share one skeleton, so each borrows the other.
+    const idler = protos.get('resident'), walker = protos.get('young_professional') ?? protos.get('medical_female') ?? protos.get('student');
+    for (const [type, proto] of protos) {
+      if (type === 'resident') {
+        if (walker) {
+          const walk = borrowClip(proto, walker.clip, true);
+          models.set(type, { proto, gait: { idle: proto.clip, walk: walk.clip, natural: walk.natural } });
+        }
+      } else {
+        models.set(type, { proto, gait: { idle: idler ? borrowClip(proto, idler.clip, false).clip : null, walk: proto.clip, natural: proto.natural } });
+      }
+    }
+    settled = true;
+  }
+
+  function dispose(actor: Actor) {
+    actor.mixer.stopAllAction();
+    actor.mixer.uncacheRoot(actor.mixer.getRoot());
+    actor.root.removeFromParent();
+    for (const item of actor.owned) item.dispose();
+  }
+
+  function build(type: RiderType, outfit: number): Actor {
+    const { proto, gait } = models.get(type)!;
+    const { root, body } = clonePerson(proto, type, outfit);
+    const fade = { value: 1 };
+    const owned = ownMaterials(body, fade);
+    const mixer = new THREE.AnimationMixer(body);
+    group.add(root);
+    return {
+      type, outfit, root, mixer, fade, owned, natural: gait.natural, casts: true,
+      idle: gait.idle ? mixer.clipAction(gait.idle) : null, walk: mixer.clipAction(gait.walk),
+    };
+  }
+
+  function acquire(rider: PassengerInstance): Actor | null {
+    const look = riderLook(rider.seed);
+    // A character that failed to load is replaced by the next one, the same way every time.
+    let type = look.type;
+    for (let i = 1; !models.has(type) && i < RIDER_TYPES.length; i++) type = RIDER_TYPES[(RIDER_TYPES.indexOf(look.type) + i) % RIDER_TYPES.length];
+    if (!models.has(type)) return null;
+    const match = free.findIndex((a) => a.type === type && a.outfit === look.outfit);
+    let actor: Actor;
+    if (match >= 0) actor = free.splice(match, 1)[0];
+    else {
+      if (free.length && active.size + free.length >= PASSENGER_CAP) dispose(free.shift()!);
+      actor = build(type, look.outfit);
+    }
+    const turn = ((rider.phase / (2 * Math.PI)) % 1 + 1) % 1;
+    for (const action of [actor.idle, actor.walk]) {
+      if (!action) continue;
+      action.reset().play();
+      action.time = turn * action.getClip().duration;
+    }
+    active.set(rider.key, actor);
+    return actor;
+  }
 
   return {
-    mesh,
+    group,
     shadows,
-    phase,
-    stride,
-    tint,
-    begin() { mesh.count = shadows.count = 0; },
-    push(matrix: THREE.Matrix4, instance: PassengerInstance, shadow: THREE.Matrix4, cap = PASSENGER_CAP) {
-      if (mesh.count >= Math.min(cap, PASSENGER_CAP)) return;
-      const i = mesh.count++;
-      mesh.setMatrixAt(i, matrix);
-      phase.setX(i, instance.phase);
-      stride.setX(i, instance.stride);
-      tint.setX(i, instance.tint);
-      shadows.setMatrixAt(shadows.count++, shadow);
+    get count() { return riders.length; },
+    riders: riders as readonly PassengerInstance[],
+    /** test hook: pooled characters and what each active rider wears */
+    debug: () => ({
+      settled, pooled: active.size + free.length,
+      actors: [...active].map(([key, a]) => ({ key, type: a.type, outfit: a.outfit, natural: a.natural, x: a.root.position.x, y: a.root.position.y, z: a.root.position.z, yaw: a.root.rotation.y })),
+    }),
+    begin() { riders.length = 0; },
+    push(rider: PassengerInstance, cap = PASSENGER_CAP): boolean {
+      if (riders.length >= Math.min(cap, PASSENGER_CAP)) return false;
+      riders.push(rider);
+      return true;
     },
-    end() {
-      mesh.instanceMatrix.needsUpdate = true;
-      phase.needsUpdate = true;
-      stride.needsUpdate = true;
-      tint.needsUpdate = true;
+    end(dt = 0) {
+      if (riders.length && canLoad && !loading) { loading = true; void load(); }
+      if (active.size) {
+        const wanted = new Set(riders.map((r) => r.key));
+        for (const [key, actor] of active) {
+          if (wanted.has(key)) continue;
+          active.delete(key);
+          actor.root.visible = false;
+          free.push(actor);
+        }
+      }
+      const step = Math.max(0, Math.min(MAX_STEP, dt));
+      let n = 0;
+      for (const rider of riders) {
+        // Wait for the whole cast, so nobody changes character when a later file arrives.
+        const actor = canLoad ? (settled ? active.get(rider.key) ?? acquire(rider) : null) : null;
+        if (canLoad && !actor) continue;
+        if (actor) {
+          actor.root.visible = true;
+          actor.root.position.set(rider.x, rider.y, rider.z);
+          actor.root.rotation.y = rider.yaw;
+          actor.fade.value = rider.fade;
+          const casts = rider.fade > .5;
+          if (casts !== actor.casts) {
+            actor.casts = casts;
+            actor.root.traverse((node) => { if ((node as THREE.Mesh).isMesh) node.castShadow = casts; });
+          }
+          actor.walk.timeScale = rider.speed / actor.natural;
+          if (actor.idle) {
+            actor.walk.setEffectiveWeight(rider.walk);
+            actor.idle.setEffectiveWeight(1 - rider.walk);
+          } else if (rider.walk === 0) actor.walk.timeScale = 0;
+          actor.mixer.update(step);
+        }
+        scale.set(rider.fade, 1, rider.fade);
+        decal.makeRotationY(rider.yaw).scale(scale).setPosition(rider.x, rider.y, rider.z);
+        shadows.setMatrixAt(n++, decal);
+      }
+      shadows.count = n;
       shadows.instanceMatrix.needsUpdate = true;
     },
   };

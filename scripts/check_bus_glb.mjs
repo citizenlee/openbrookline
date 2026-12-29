@@ -11,13 +11,13 @@ import {
 
 const path = 'public/models/blender/bus.glb';
 assert(existsSync(path), `${path} is missing`);
-const glb = loadGlb(path, 220 * 1024, 20 * 1024);
+const glb = loadGlb(path, 350 * 1024, 20 * 1024);
 const {
   accessors, doc, meshes, nodeByName, nodes, size,
   meshData, meshStats, trianglesFor,
 } = glb;
 
-const expectedTop = ['BusBody', 'FrontDoorLeaf', 'RearDoorLeaf'];
+const expectedTop = ['BusBody', 'FrontDoorLeaf', 'RearDoorLeaf', 'BusGlass', 'FrontDoorGlass', 'RearDoorGlass'];
 assert.deepEqual([...glb.topLevel].sort(), [...expectedTop].sort(),
   `GLB scene must contain ${expectedTop.join(', ')}`);
 for (const name of expectedTop) {
@@ -41,12 +41,12 @@ for (const name of expectedTop) {
 const body = meshStats('BusBody');
 const frontLeaf = meshStats('FrontDoorLeaf');
 const rearLeaf = meshStats('RearDoorLeaf');
-assert(body.triangles >= 2000 && body.triangles <= 3600,
-  `BusBody triangles ${body.triangles} outside 2000–3600`);
-assert(frontLeaf.triangles > 0 && frontLeaf.triangles <= 120,
-  `FrontDoorLeaf triangles ${frontLeaf.triangles} outside 1–120`);
-assert(rearLeaf.triangles > 0 && rearLeaf.triangles <= 120,
-  `RearDoorLeaf triangles ${rearLeaf.triangles} outside 1–120`);
+assert(body.triangles >= 2000 && body.triangles <= 8200,
+  `BusBody triangles ${body.triangles} outside 2000–8200`);
+assert(frontLeaf.triangles > 0 && frontLeaf.triangles <= 140,
+  `FrontDoorLeaf triangles ${frontLeaf.triangles} outside 1–140`);
+assert(rearLeaf.triangles > 0 && rearLeaf.triangles <= 140,
+  `RearDoorLeaf triangles ${rearLeaf.triangles} outside 1–140`);
 
 // Envelope, ground contact and door-leaf symmetry.
 assert(body.min[2] >= -6.0 && body.max[2] <= 6.0,
@@ -62,7 +62,17 @@ for (const [name, stats] of [['FrontDoorLeaf', frontLeaf], ['RearDoorLeaf', rear
   assert(stats.max[0] - stats.min[0] <= 0.05, `${name} thickness exceeds 5 cm`);
 }
 
-const bodyTriangles = trianglesFor('BusBody');
+const opaque = trianglesFor('BusBody');
+const glazing = new Set(trianglesFor('BusGlass'));
+const bodyTriangles = [...opaque, ...glazing];
+for (const name of ['BusGlass', 'FrontDoorGlass', 'RearDoorGlass']) {
+  assert(meshData(name)[0].glow.every(g => g === 0), name + ' must never emit light');
+}
+for (const door of ['FrontDoor', 'RearDoor']) {
+  assert(sideHit(trianglesFor(door + 'Glass'), .32, 0), door + ' pane missing');
+  assert(!sideHit(trianglesFor(door + 'Leaf'), .32, 0), door + ' pane blocked');
+}
+
 
 // Front fascia and wrap-around raked glazing must be curved and visible.
 const frontSamples = {
@@ -75,10 +85,34 @@ for (const [name, samples] of Object.entries(frontSamples)) {
     const hit = frontmostHit(bodyTriangles, x, y);
     assert(hit, `front ray missed ${name} at (${x}, ${y})`);
     const [r, g, b] = hit.triangle.color;
-    if (name === 'windshield') assert(hit.triangle.glow > 0.2, `windshield is occluded at (${x}, ${y})`);
+    if (name === 'windshield') {
+      assert(glazing.has(hit.triangle), `windshield is occluded at (${x}, ${y})`);
+      const cab = frontmostHit(opaque, x, y);
+      assert(cab && cab.z < hit.z - .08 && cab.triangle.glow === 0 &&
+        Math.max(...cab.triangle.color) < 60, 'windshield needs dark recessed backing');
+    }
     if (name === 'sign') assert(r > 150 && g > 60 && b < 80, `destination sign is occluded at (${x}, ${y})`);
     if (name === 'headlight') assert(r > 180 && g > 160 && b > 90, `headlight is occluded at (${x}, ${y})`);
   }
+}
+
+// Every edge of the wraparound pane must meet a matching edge of the skin.
+const key = p => p.join(',');
+const edge = (a, b) => [key(a), key(b)].sort().join('|');
+const edges = t => t.p.map((a, i) => edge(a, t.p[(i + 1) % 3]));
+const boundary = new Set();
+for (const t of glazing) if (t.p.every(p => p[2] > 5.25)) {
+  for (const e of edges(t)) if (!boundary.delete(e)) boundary.add(e);
+}
+const skin = new Set(opaque.flatMap(edges));
+assert(boundary.size >= 30 && [...boundary].every(e => skin.has(e)), 'windshield surround is detached');
+// A detached projecting frame introduces a second outer surface.
+for (const t of opaque) for (const [x, y, z] of t.p) {
+  if (Math.abs(x) > 1.15 || y < 1.17 || y > 2.55 || z <= 5.25) continue;
+  const width = y <= 2.05 ? 1.24 : 1.23;
+  const depth = y <= 1.6 ? .65 : .63 - .15 * (y - 1.6);
+  assert(z <= 5.25 + depth * Math.sqrt(Math.max(0, 1 - (x / width) ** 2)) + .015,
+    'projecting windshield trim at ' + [x, y, z]);
 }
 
 // Curved plan-view fascia: centre extends farther forward than corners, and the
@@ -135,17 +169,17 @@ for (const z of sidePaneCentres) {
   for (const y of [1.65, 1.95, 2.18]) {
     const hit = sideHit(bodyTriangles, y, z, 1);
     assert(hit, `missing side skin at y=${y}, z=${z}`);
-    if (hit.triangle.glow > 0.2) sideGlassHits.push(hit);
+    if (glazing.has(hit.triangle)) sideGlassHits.push(hit);
   }
 }
 assert(sideGlassHits.length >= 12, `side glazing is not visible (${sideGlassHits.length} samples)`);
-const sideOuterWidth = sideHit(bodyTriangles, 2.1, 2.67, 1)?.x ?? 0;
+const sideOuterWidth = sideHit(bodyTriangles, 2.1, 2.14, 1)?.x ?? 0;
 const sideGlassWidth = sideHit(bodyTriangles, 2.1, 2.67, 1)?.x ?? 0;
-assert(sideOuterWidth > 1.0 && sideGlassWidth > 1.0, 'side glazing envelope is invalid');
+assert(sideOuterWidth > sideGlassWidth + .01 && sideGlassWidth > 1.0, 'side glazing envelope is invalid');
 
 // Rear window and vertical lamp clusters are visible from behind.
 const rearWindow = rearmostHit(bodyTriangles, 0.0, 1.98);
-assert(rearWindow && rearWindow.triangle.glow > 0.2,
+assert(rearWindow && glazing.has(rearWindow.triangle),
   'inset rear window is not visible from the rear');
 for (const x of [-1.02, 1.02]) {
   const lamp = rearmostHit(bodyTriangles, x, 1.15);
@@ -183,7 +217,7 @@ for (const zc of [4.72, -0.52]) {
     const hit = rayFirstHit(bodyTriangles, origin, direction, 3.0);
     assert(hit, `door aperture at z=${zc}, y=${y} has no interior`);
     const hitPoint = origin[0] + direction[0] * hit.t;
-    assert(hitPoint < -0.38,
+    assert(hitPoint < -0.38 && hitPoint > -.80,
       `door aperture at z=${zc}, y=${y} is blocked by outer skin at x=${hitPoint.toFixed(3)}`);
     const [r, g, b] = hit.triangle.color;
     assert(r < 85 && g < 85 && b < 85,
@@ -198,7 +232,18 @@ for (const zc of [4.72, -0.52]) {
   assert(solid && solid.x > 1.05, `doorway was incorrectly cut on +X at z=${zc}`);
 }
 
+for (const z of sidePaneCentres) {
+  for (const side of [-1, 1]) {
+    const pane = sideHit(bodyTriangles, 1.87, z, side);
+    const lining = sideHit(opaque, 1.87, z, side);
+    assert(pane && glazing.has(pane.triangle), 'passenger glass occluded at ' + z);
+    assert(lining && lining.triangle.glow > 0 && (pane.x - lining.x) * side > .2,
+      'missing recessed cabin at ' + z);
+  }
+}
 console.log({
+  glassTriangles: glazing.size,
+  totalTriangles: nodes.reduce((total, node) => total + meshStats(node.name).triangles, 0),
   bytes: size,
   busBodyTriangles: body.triangles,
   frontDoorLeafTriangles: frontLeaf.triangles,

@@ -10,7 +10,7 @@ import {
 
 const path = 'public/models/blender/trolley.glb';
 assert(existsSync(path), `${path} is missing`);
-const glb = loadGlb(path, 250 * 1024, 20 * 1024);
+const glb = loadGlb(path, 420 * 1024, 20 * 1024);
 const {
   doc, nodes, meshes, accessors, nodeByName, topLevel, size,
   meshData, meshStats, trianglesFor,
@@ -31,7 +31,7 @@ assert.equal(typeof sectionNode.mesh, 'number', 'Section must reference a mesh')
 assert.equal(typeof jointNode.mesh, 'number', 'Joint must reference a mesh');
 assert.equal(doc.scenes?.[doc.scene ?? 0]?.nodes?.length, 2, 'scene must list exactly Section and Joint');
 
-for (const name of ['Section', 'Joint', 'DoorLeaf']) {
+for (const name of ['Section', 'Joint', 'DoorLeaf', 'Glass', 'DoorGlass']) {
   const data = meshData(name);
   assert.equal(data.length, 1, `${name} must have one indexed triangle primitive`);
   const mesh = meshes[nodeByName.get(name).mesh];
@@ -49,9 +49,9 @@ for (const name of ['Section', 'Joint', 'DoorLeaf']) {
 const section = meshStats('Section');
 const joint = meshStats('Joint');
 const leaf = meshStats('DoorLeaf');
-assert(section.triangles >= 1800 && section.triangles <= 4000, `Section triangles ${section.triangles} outside 1800–4000`);
-assert(joint.triangles >= 800 && joint.triangles <= 1200, `Joint triangles ${joint.triangles} outside 800–1200`);
-assert(leaf.triangles > 0 && leaf.triangles <= 120, `DoorLeaf triangles ${leaf.triangles} outside 1–120`);
+assert(section.triangles >= 1800 && section.triangles <= 6200, `Section triangles ${section.triangles} outside 1800–6200`);
+assert(joint.triangles >= 800 && joint.triangles <= 1800, `Joint triangles ${joint.triangles} outside 800–1800`);
+assert(leaf.triangles > 0 && leaf.triangles <= 140, `DoorLeaf triangles ${leaf.triangles} outside 1–140`);
 assert(section.max[0] - section.min[0] <= 2.35, `Section width ${(section.max[0] - section.min[0]).toFixed(3)} exceeds 2.35 m`);
 assert(section.max[2] >= 11.0 && section.max[2] <= 11.4, `Section Z max ${section.max[2].toFixed(3)} outside 11.0–11.4 m`);
 assert(Math.abs(section.min[1]) <= 0.03, `Section wheel contact Y ${section.min[1].toFixed(3)} is not near 0`);
@@ -68,7 +68,18 @@ for (const axis of [0, 1, 2]) {
 assert(leaf.max[0] - leaf.min[0] <= 0.05, 'DoorLeaf thickness exceeds 5 cm');
 assert(Math.abs(leaf.min[1] + leaf.max[1]) <= 0.02, 'DoorLeaf must be vertically symmetric');
 
-const sectionTriangles = trianglesFor('Section');
+for (const [parent, child] of [['Section', 'Glass'], ['DoorLeaf', 'DoorGlass']]) {
+  assert(nodeByName.get(parent).children.includes(nodes.indexOf(nodeByName.get(child))), child);
+}
+const opaque = trianglesFor('Section');
+const glazing = new Set(trianglesFor('Glass'));
+const sectionTriangles = [...opaque, ...glazing];
+for (const name of ['Glass', 'DoorGlass']) {
+  assert(meshData(name)[0].glow.every(g => g === 0), name + ' must never emit light');
+}
+assert(sideHit(trianglesFor('DoorGlass'), .32, 0), 'Door pane missing');
+assert(!sideHit(trianglesFor('DoorLeaf'), .32, 0), 'Door pane blocked');
+
 const jointTriangles = trianglesFor('Joint');
 
 // Curved roof crown winding and normals.
@@ -122,7 +133,12 @@ for (const [name, samples] of Object.entries(frontSamples)) {
     const hit = frontmostHit(sectionTriangles, x, y);
     assert(hit, `front ray missed ${name} at (${x}, ${y})`);
     const [r, g, b] = hit.triangle.color;
-    if (name === 'windshield') assert(hit.triangle.glow > 0.2, `windshield is occluded at (${x}, ${y})`);
+    if (name === 'windshield') {
+      assert(glazing.has(hit.triangle), `windshield is occluded at (${x}, ${y})`);
+      const cab = frontmostHit(opaque, x, y);
+      assert(cab && cab.z < hit.z - .08 && cab.triangle.glow === 0 &&
+        Math.max(...cab.triangle.color) < 60, 'windshield needs dark recessed backing');
+    }
     if (name === 'sign') assert(r > 150 && g > 60 && b < 80, `destination sign is occluded at (${x}, ${y})`);
     if (name === 'headlight') assert(r > 180 && g > 160 && b > 90, `headlight is occluded at (${x}, ${y})`);
   }
@@ -179,7 +195,18 @@ for (const side of [-1, 1]) {
   }
 }
 
+for (const z of [1.26, 3.9, 5.07, 6.31, 7.61]) {
+  for (const side of [-1, 1]) {
+    const pane = sideHit(sectionTriangles, 1.87, z, side);
+    const lining = sideHit(opaque, 1.87, z, side);
+    assert(pane && glazing.has(pane.triangle), 'passenger glass occluded at ' + z);
+    assert(lining && lining.triangle.glow > 0 && (pane.x - lining.x) * side > .2,
+      'missing recessed cabin at ' + z);
+  }
+}
 console.log({
+  glassTriangles: glazing.size,
+  totalTriangles: nodes.reduce((total, node) => total + meshStats(node.name).triangles, 0),
   bytes: size,
   sectionTriangles: section.triangles,
   jointTriangles: joint.triangles,

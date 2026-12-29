@@ -118,7 +118,16 @@ const IDLERS: Record<string,string> = { resident:'person_resident_anim', parent_
 /** 'person_medical_female_posed' → 'medical_female' */
 export const personType = (name:string) => name.replace(/^person_/,'').replace(/_posed$/,'');
 
-type Proto = { scene:T.Object3D, clip:T.AnimationClip, natural:number, yaw:number };
+export type PersonProto = {
+  scene:T.Object3D, clip:T.AnimationClip,
+  /** ground speed (m/s) at which the clip's planted feet do not slide, at time scale 1 */
+  natural:number,
+  /** rotation that brings the model's forward axis to local +Z */
+  yaw:number,
+  /** rotation keys fixed by repairClip (exported walk loops carry isolated 180° bone flips) */
+  repaired:number,
+};
+type Proto = PersonProto;
 type Path = { c:number[], cum:number[], lo:number, hi:number, lateral:number };
 type Actor = {
   type:string, root:T.Object3D, mixer:T.AnimationMixer, action:T.AnimationAction, proto:Proto,
@@ -128,6 +137,43 @@ type Actor = {
 type Ground = (x:number,y:number)=>number;
 
 const wrap = (a:number) => Math.atan2(Math.sin(a),Math.cos(a));
+
+/** One download and decode per character, shared by the street pedestrians and the transit riders. */
+const people3d = new Map<string,Promise<PersonProto>>();
+export function loadPerson(type:string):Promise<PersonProto> {
+  let entry=people3d.get(type);
+  if(!entry) {
+    const file=WALKERS[type]?.file??IDLERS[type];
+    entry=new GLTFLoader().loadAsync(import.meta.env.BASE_URL+'models/blender/'+file+'.glb').then(gltf=>{
+      const clip=gltf.animations[0];
+      if(!clip) throw new Error(file+' has no animation');
+      fixRocketbox(gltf.scene);
+      const repaired=repairClip(clip);
+      return {scene:gltf.scene,clip,repaired,...calibrate(gltf.scene,clip,type in WALKERS)};
+    });
+    people3d.set(type,entry);
+  }
+  return entry;
+}
+
+/** A dressed clone facing local +Z. `n` picks the clothing wash and the day pack. */
+export function clonePerson(proto:PersonProto,type:string,n:number) {
+  const root=new T.Group();
+  const body=cloneSkinned(proto.scene);
+  body.rotation.y=proto.yaw;
+  root.add(body);
+  dress(body,n);
+  if(type==='student' || (type==='resident' && n%2===0)) backpack(body,n);
+  return {root,body};
+}
+
+/** Another character's clip for the same skeleton: joint rotations and the pelvis sway, keeping this body's own
+ * bone lengths. Returns the ground speed at which its feet do not slide on this body. */
+export function borrowClip(proto:PersonProto,clip:T.AnimationClip,walk:boolean) {
+  const tracks=clip.tracks.filter(t=>t instanceof T.QuaternionKeyframeTrack || /Pelvis\.position$/.test(t.name));
+  const borrowed=new T.AnimationClip(clip.name,clip.duration,tracks);
+  return {clip:borrowed,natural:calibrate(proto.scene,borrowed,walk).natural};
+}
 
 export class AnimatedPeople {
   group = new T.Group();
@@ -143,8 +189,6 @@ export class AnimatedPeople {
   private made = 0;
   readonly active = new Map<StreetObject,Actor>();
   private loading = false;
-  /** rotation keys fixed by repairClip (exported walk loops carry isolated 180° bone flips) */
-  private repaired = 0;
   constructor(private ground:Ground, private ways:Map<string,number[]>, private onLoad:()=>void) {
     this.group.name='animated-people';
     this.contacts.frustumCulled=false;
@@ -155,25 +199,19 @@ export class AnimatedPeople {
   load() {
     if(this.loading) return;
     this.loading=true;
-    const loader=new GLTFLoader();
-    const jobs:[string,string][]=[...Object.entries(WALKERS).map(([k,v])=>[k,v.file] as [string,string]),...Object.entries(IDLERS)];
-    jobs.sort((a,b)=>Number(b[0]==='student')-Number(a[0]==='student')); // smallest file first
-    const url=(f:string)=>import.meta.env.BASE_URL+'models/blender/'+f+'.glb';
-    const strollerReady=loader.loadAsync(url('stroller')).then(g=>{
+    const jobs=[...Object.keys(WALKERS),...Object.keys(IDLERS)];
+    jobs.sort((a,b)=>Number(b==='student')-Number(a==='student')); // smallest file first
+    const strollerReady=new GLTFLoader().loadAsync(import.meta.env.BASE_URL+'models/blender/stroller.glb').then(g=>{
       g.scene.traverse(n=>{ if((n as T.Mesh).isMesh){ n.castShadow=true; n.receiveShadow=true; } });
       this.stroller=g.scene;
     }).catch(e=>console.warn('No stroller model',e));
     const worker=async()=>{
       while(jobs.length) {
-        const [type,file]=jobs.shift()!;
+        const type=jobs.shift()!;
         try {
-          const gltf=await loader.loadAsync(url(file));
-          if (type==='parent_stroller') await strollerReady;
-          const clip=gltf.animations[0];
-          if(!clip) throw new Error(file+' has no animation');
-          fixRocketbox(gltf.scene);
-          this.repaired+=repairClip(clip);
-          this.protos.set(type,{scene:gltf.scene,clip,...calibrate(gltf.scene,clip,type in WALKERS)});
+          const proto=await loadPerson(type);
+          if(type==='parent_stroller') await strollerReady;
+          this.protos.set(type,proto);
           this.onLoad();
         } catch(error) { console.warn('Animated '+type+' unavailable; using the posed model',error); }
         await nextFrame();
@@ -185,7 +223,7 @@ export class AnimatedPeople {
   /** test hook: loaded types with measured gait, and where each animated character is */
   debug() {
     return {
-      repairedKeys:this.repaired,
+      repairedKeys:[...this.protos.values()].reduce((n,p)=>n+p.repaired,0),
       loaded:[...this.protos].map(([k,p])=>({type:k,natural:+p.natural.toFixed(2),yaw:+p.yaw.toFixed(2)})),
       actors:[...this.active.values()].map(a=>({type:a.type,x:+a.x.toFixed(2),y:+a.y.toFixed(2),walking:!!a.path,speed:+a.speed.toFixed(2),timeScale:+a.action.timeScale.toFixed(2)})),
     };
@@ -213,13 +251,7 @@ export class AnimatedPeople {
     const i=this.free.findIndex(a=>a.type===type);
     if(i>=0) return this.free.splice(i,1)[0];
     const proto=this.protos.get(type)!;
-    const root=new T.Group();
-    const body=cloneSkinned(proto.scene);
-    body.rotation.y=proto.yaw;
-    root.add(body);
-    const n=this.made++;
-    dress(body,n);
-    if(type==='student' || (type==='resident' && n%2===0)) backpack(body,n);
+    const {root,body}=clonePerson(proto,type,this.made++);
     if(type==='parent_stroller' && this.stroller) {
       // same offset as the Blender composition of person_parent_stroller.glb: pram 0.895 m ahead, handle at the hands
       const pram=this.stroller.clone();

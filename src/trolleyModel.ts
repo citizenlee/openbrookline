@@ -3,6 +3,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { meshGeometry, importedMaterials } from './vehicleModel';
 
 export interface TrolleyModelGeometries {
+  glass: THREE.BufferGeometry;
+  doorGlass: THREE.BufferGeometry;
   materials: THREE.Material[];
   section: THREE.BufferGeometry;
   joint: THREE.BufferGeometry;
@@ -17,13 +19,17 @@ export async function loadTrolleyModel(): Promise<TrolleyModelGeometries | null>
     const section = meshGeometry(gltf.scene, 'Section', 'trolley');
     const joint = meshGeometry(gltf.scene, 'Joint', 'trolley');
     const doorLeaf = meshGeometry(gltf.scene, 'DoorLeaf', 'trolley');
-    if (!section || !joint || !doorLeaf) {
+    const glass = meshGeometry(gltf.scene, 'Glass', 'trolley');
+    const doorGlass = meshGeometry(gltf.scene, 'DoorGlass', 'trolley');
+    if (!glass || !doorGlass || !section || !joint || !doorLeaf) {
       section?.dispose();
       joint?.dispose();
       doorLeaf?.dispose();
+      glass?.dispose();
+      doorGlass?.dispose();
       return null;
     }
-    return { materials: importedMaterials(gltf.scene), section, joint, doorLeaf };
+    return { glass, doorGlass, materials: importedMaterials(gltf.scene), section, joint, doorLeaf };
   } catch (error) {
     console.warn('Using procedural trolley geometry', error);
     return null;

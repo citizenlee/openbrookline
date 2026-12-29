@@ -934,3 +934,124 @@ def inspect_glb(path: Path, expected_meshes: Sequence[str], max_bytes: int,
     report["bytes"] = len(data)
     print(json.dumps(report, sort_keys=True))
     return report
+
+
+def recessed_window(body, glass, side, profile, span, bottom, top, trim, tint):
+    """Join a rounded gasket to its pane with a continuous recessed reveal."""
+    a, b = span
+    z, y = (a + b) / 2, (bottom + top) / 2
+
+    def loop(pad, depth):
+        outline = rounded_rect_points(b - a + pad, top - bottom + pad, .064, 3)
+        return [(side * (profile(y + v) + depth), y + v, z + u) for u, v in outline]
+
+    rim = loop(-.065, .005)
+    # A flat pane follows the average rake. Sampling the curved body at each
+    # corner would kink reflections along the fan's triangle boundaries.
+    x0, x1 = profile(bottom + .0325), profile(top - .0325)
+    pane = [(side * (lerp(x0, x1, (v - bottom - .0325) / (top - bottom - .065)) - .026), v, u)
+            for _, v, u in rim]
+    rings = [loop(.074, .005), rim, pane]
+    if side > 0:
+        rings = [ring[::-1] for ring in rings]
+    body.add_loft(rings, trim, cap_start=False, cap_end=False)
+    glass.add_planar_polygon(pane, tint, smooth=True, desired_normal=(side, 0, 0), center_fan=True)
+
+
+def cabin(body, spans, width, floor, ceiling):
+    """Illustrative recessed lining, seat backs and overhead lighting."""
+    a, b = spans[0][0] - .08, spans[-1][1] + .08
+    lining, seat = hex_rgb(0x242934), hex_rgb(0x25394A)
+    for y, glow, ny in [(floor, .04, 1), (ceiling, .42, -1)]:
+        body.add_quad((-width, y, a), (width, y, a), (width, y, b), (-width, y, b),
+                      lining, glow, desired_normal=(0, ny, 0))
+    for side in (-1, 1):
+        x = side * width
+        for i, (lo, hi) in enumerate(spans):
+            # Carry the liner behind mullions, stopping short of vestibules.
+            start = (spans[i - 1][1] + lo) / 2 if i and lo - spans[i - 1][1] < .4 else lo - .09
+            end = (spans[i + 1][0] + hi) / 2 if i + 1 < len(spans) and spans[i + 1][0] - hi < .4 else hi + .09
+            for y0, y1, glow in [(1.1, 2.14, .54), (2.14, ceiling, .95)]:
+                body.add_quad((x, y0, start), (x, y1, start), (x, y1, end), (x, y0, end),
+                              lining, glow, desired_normal=(side, 0, 0))
+            body.add_box(x + side * .18, 1.23, lo + .23, .36, .86, .09, seat, .035)
+
+
+def glazed_leaf(body, glass, width, height, cy, w, h, paint, trim, tint):
+    """Thin framed door with an open aperture and one two-sided pane."""
+    outer = rounded_rect_points(width, height, .045, 3)
+    inner = [(u, cy + v) for u, v in rounded_rect_points(w, h, .045, 3)]
+    def ring(x, outline):
+        return [(x, v, u) for u, v in outline]
+    for side in (-1, 1):
+        loops = [ring(side * .009, outer), ring(side * .009, inner)]
+        body.add_loft(loops if side < 0 else loops[::-1], paint, cap_start=False, cap_end=False)
+    body.add_loft([ring(.009, outer), ring(-.009, outer)], trim, cap_start=False, cap_end=False)
+    body.add_loft([ring(-.009, inner), ring(.009, inner)], trim, cap_start=False, cap_end=False)
+    glass.add_planar_polygon(ring(0, inner), tint, desired_normal=(-1, 0, 0), center_fan=True)
+
+
+def rounded_end(body, glass, profile, stations, seam, bounds, paint, trim, tint, stripe, bumper, sign=None, cab_sides=False):
+    """One elliptical skin. Glass, rubber, bumper and paint share boundary vertices."""
+    direction = 1 if seam > 0 else -1
+    low, high = bounds
+    rows = sorted({y for y, _ in stations} | {y for _, y in profile}
+                  | {low - .065, low, high, high + .065, .31, .35, .56, .60, 1.12})
+    if sign:
+        cy, cz, amber = sign
+        rows = sorted(set(rows) | {cy + h for h in (-.16, -.13, .13, .16)})
+    rows = sorted({round(y, 6) for y in rows})
+    columns = 24
+    layers = {}
+    for y in rows:
+        radius = interp_profile(profile, y)
+        depth = interp_stations(stations, y) - abs(seam)
+        if .35 <= y <= .56:
+            depth = bumper - abs(seam)
+        layers[y] = [(radius * math.sin(t), y, seam + direction * depth * math.cos(t))
+                     for t in [(i - columns / 2) * math.pi / columns for i in range(columns + 1)]]
+        # The display is part of the same skin. Match the texture grid in transitSign.
+        if sign and abs(y - cy) <= .16001:
+            for j in range(-6, 7):
+                x = j * .125
+                layers[y][12 + j] = (x, y, cz - .23 * x * x - .25 * (y - cy))
+    groups = {}
+    for i, (y0, y1) in enumerate(zip(rows, rows[1:])):
+        y = (y0 + y1) / 2
+        for j in range(columns):
+            u = abs(j + .5 - columns / 2)
+            color = paint
+            if sign and abs(y - cy) < .16 and u < 7:
+                color = amber if abs(y - cy) < .13 and u < 6 else trim
+            elif low < y < high and (u < 7 or (cab_sides and 8 < u < 11)):
+                color = tint
+            elif (low - .065 < y < high + .065 and (u < 8 or cab_sides)) or .31 < y < .60:
+                color = trim
+            elif 1.12 < y < low - .065:
+                color = stripe
+            k = i * (columns + 1) + j
+            face = (k, k + 1, k + columns + 2, k + columns + 1)
+            if y1 == rows[-1]:
+                face = face[:3]  # all meridians meet at the crown
+            groups.setdefault(color, []).append(face if direction > 0 else face[::-1])
+    verts = [v for row in layers.values() for v in row]
+    for color, faces in groups.items():
+        (glass if color == tint else body).add(verts, faces, color)
+    # Recessed, curved lining closes off the cab even at oblique view angles.
+    lining = []
+    for y in (low - .18, low, high, high + .18):
+        row = layers[clamp(y, low, high)]
+        lining.append([(.92 * x, y, seam + (z - seam) * .66) for x, _, z in row])
+    body.add_loft(lining if direction > 0 else lining[::-1], trim,
+                  .18 if direction < 0 else 0, close_ring=False)
+
+
+def lamp_cluster(body, x, y, z, angle, trim, lens):
+    """Set the bezel tangent to the nose at the centre of the lens."""
+    start = len(body.parts)
+    body.add_cylinder("z", (0, 0, -.034), .155, .086, 20, trim)
+    body.add_cylinder("z", (0, 0, .012), .121, .01, 20, lens, .85)
+    c, s = math.cos(angle), math.sin(angle)
+    for part in body.parts[start:]:
+        part.verts = [(x + u * c + w * s, y + v, z - u * s + w * c)
+                      for u, v, w in part.verts]

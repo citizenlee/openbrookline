@@ -14,7 +14,7 @@ const [
   { transitVehicles },
   { progress, times, dwellOf, position },
   { TROLLEY_DOORS, BUS_DOORS, doorTiming, doorLeafMatrix },
-  { createPassengerBatch },
+  { createPassengerBatch, PASSENGER_CAP, PASSENGER_LOW_CAP, RIDER_TYPES },
   { TransitBoarding }, { LiveTransit },
 ] = await Promise.all([
   '/src/trolley.ts', '/src/bus.ts', '/src/traffic.ts', '/src/timetable.ts',
@@ -34,7 +34,7 @@ globalThis.document = {
 
 const { routes } = JSON.parse(readFileSync('public/data/rides.json', 'utf8'));
 const ground = (x,y) => 25 + .012 * (x - 1545) + .008 * (y - 1948);
-const surface = (x, y) => ground(x, y) + 0.32;
+const surface = (x, y, minLift = 0) => ground(x, y) + Math.max(minLift, 0.32);
 const rail = trolleys(ground);
 const bus = buses(ground);
 const platforms = JSON.parse(readFileSync('public/data/transit.json', 'utf8')).platforms;
@@ -45,10 +45,6 @@ const smooth = (u) => { const v = Math.max(0, Math.min(1, u)); return v * v * (3
 
 let checkedDwells = 0;
 let maxOpen = 0;
-let maxRiderDistance = 0;
-let maxGait = 0;
-let minGrounded = Infinity;
-let maxGrounded = -Infinity;
 const rows = new Map();
 for (const r of routes) rows.set(r, r.path.at(-1)[1] > r.path[0][1] ? 0 : 1);
 for (const r of routes) {
@@ -134,7 +130,7 @@ for (const r of routes) {
 // Exact seek determinism through the fleet's public schedule entry point.
 const routeList = routes.filter((r) => r.line === 'Green-C' || r.line === '66');
 const service = { week: 'verify', routes: routeList };
-const exact = 37857;
+const exact = 37971; // three seconds into a dwell at Coolidge Corner
 const eye = new THREE.Vector3(1544.7, 27, -1948.4);
 const capture = () => {
   fleet.userData.schedule(service, 0, Math.floor(exact / 60), 0, eye, exact, null, true, 'high');
@@ -192,73 +188,186 @@ for (const r of routeList) {
   assert.equal(emitted[0].open,0);
 }
 
-// Check the actual shader inputs for every vertex, including hands and shoe tips.
-const { position: vertices, aPart, aGait } = fleet.userData.passengers.mesh.geometry.attributes;
-for (let i = 0; i < vertices.count; i++) {
-  const part = aPart.getX(i);
-  const side = Math.sign(vertices.getX(i));
-  if (part < 2) approx(aGait.getY(i), 0);
-  else {
-    approx(aGait.getX(i), part < 4 ? 1.395 : .94);
-    approx(aGait.getY(i), side * (part < 4 ? -.65 : .46));
+// Riders through whole exchanges: queue, gait direction, footing, spacing, identity and walk-off.
+const PLATFORM = .50, ROAD = .30, CURB = .40;
+const CURB_OUT = 3.4; // curb line for the bus checks, metres from the bus centreline
+let curbFrame = null;
+const street = (x, y, minLift = 0) => {
+  let lift = Math.max(minLift, ROAD);
+  if (curbFrame) {
+    const local = new THREE.Vector3(x, 0, -y).applyMatrix4(curbFrame);
+    if (local.x < -CURB_OUT) lift = Math.max(lift, CURB);
   }
+  return ground(x, y) + lift;
+};
+const batch = createPassengerBatch(new THREE.Scene());
+const boarding = new TransitBoarding(new THREE.Scene(), batch, street);
+const stats = { exchanges: 0, minSpacing: Infinity, walkOff: [Infinity, -Infinity], footing: { trolley: [Infinity, -Infinity], bus: [Infinity, -Infinity] }, minForward: 1, maxTurn: 0, maxCount: 0 };
+const seenTypes = new Set();
+const STEP = 1 / 20;
+
+function vehicleAt(r, run, runIndex, stopIndex, elapsed) {
+  const isBus = r.line === '66';
+  const now = run[0] + times(r, run)[stopIndex] - dwellOf(r) + elapsed;
+  if (isBus) { bus.begin(); bus.place(r, run, now, false, runIndex); bus.end(); }
+  else { rail.begin(); rail.place(r, run, now, false, runIndex, { transit: { platforms } }); rail.end(); }
+  const matrix = isBus ? bus.pose.clone() : rail.sectionMatrices[0];
+  const rearMatrix = isBus ? matrix : rail.sectionMatrices[1];
+  const frontAnchor = isBus ? bus.doorSnapshots[0].anchors[0] : rail.doorAnchors[0][1];
+  const rearAnchor = isBus ? bus.doorSnapshots[0].anchors[1] : rail.doorAnchors[1][1];
+  const timing = doorTiming(dwellOf(r) - elapsed, dwellOf(r));
+  return {
+    kind: isBus ? 'bus' : 'trolley', route: r, routeIndex: routes.indexOf(r), runIndex, stopIndex, stopName: r.stops[stopIndex],
+    ...timing, vehicleMatrix: matrix, rearMatrix, frontAnchor, rearAnchor, side: frontAnchor.side, line: r.line,
+    direction: isBus ? rows.get(r) : trolleyRow(r),
+  };
 }
 
-// Rider motion, limb gait and grounding across every route and direction.
-const boarding = new TransitBoarding(new THREE.Scene(), createPassengerBatch(new THREE.Scene()), surface);
-for (const r of routes) {
-  for (const [runIndex, run] of r.runs.slice(0, 8).entries()) {
-    if (!(run[2] & (1 << 0))) continue;
-    const t = times(r, run);
-    for (let stopIndex = 0; stopIndex < t.length; stopIndex++) {
-      const arrival = run[0] + t[stopIndex] - dwellOf(r);
-      for (const offset of [1.5, 2.8, 4.2, dwellOf(r) - 1.2]) {
-        const now = arrival + offset;
-        const p = progress(r, run, now);
-        if (!(p.dwell > 0 && p.dwell <= dwellOf(r))) continue;
-        const timing = doorTiming(p.dwell, dwellOf(r));
-        const d = p.d;
-        let matrix;
-        if (r.line === '66') {
-          bus.begin(); bus.place(r, run, now, false, runIndex); bus.end();
-          matrix = bus.pose.clone();
-        } else {
-          rail.begin(); rail.place(r, run, now, false, runIndex); rail.end();
-          matrix = rail.sectionMatrices.at(-2).clone();
+function checkExchange(r, run, runIndex, stopIndex) {
+  const dwell = dwellOf(r), isBus = r.line === '66', kind = isBus ? 'bus' : 'trolley';
+  const spec = isBus ? BUS_DOORS : TROLLEY_DOORS;
+  const vehicle = vehicleAt(r, run, runIndex, stopIndex, dwell / 2);
+  const inverse = vehicle.vehicleMatrix.clone().invert(), rearInverse = vehicle.rearMatrix.clone().invert();
+  curbFrame = isBus ? inverse : null;
+  const camera = new THREE.Vector3().setFromMatrixPosition(vehicle.vehicleMatrix);
+  const previous = new Map(), looks = new Map(), alightStart = new Map(), alightEnd = new Map();
+  let boarded = 0;
+  // Run on past the departure: people who got off finish their walk.
+  for (let k = 1; k * STEP < dwell + 8; k++) {
+    const elapsed = k * STEP;
+    boarding.begin();
+    if (elapsed < dwell) boarding.add({ ...vehicle, ...doorTiming(dwell - elapsed, dwell) }, camera);
+    boarding.end(camera, STEP);
+    const drawn = batch.riders;
+    stats.maxCount = Math.max(stats.maxCount, drawn.length);
+    if (elapsed < dwell) {
+      const [snapshot] = boarding.snapshotsReadonly();
+      assert.equal(new Set(snapshot.riders.map((p) => p.role)).size, 2, 'boarding or alighting rider missing');
+      for (const p of snapshot.riders) {
+        seenTypes.add(p.type);
+        const look = `${p.type}/${p.outfit}`;
+        assert.equal(looks.get(p.key) ?? look, look, 'rider changed character or clothes');
+        looks.set(p.key, look);
+        if (elapsed > .5 && elapsed < .55 && p.role === 'board' && p.distance === 0) {
+          assert(p.visible && p.stride === 0, 'a waiting rider must stand on the platform');
+          const door = new THREE.Vector3(vehicle.side * 1.2, spec.sill, vehicle.frontAnchor.zLocal).applyMatrix4(vehicle.vehicleMatrix);
+          const length = Math.hypot(door.x - p.x, door.z - p.z);
+          assert((Math.sin(p.yaw) * (door.x - p.x) + Math.cos(p.yaw) * (door.z - p.z)) / length > .99, 'waiting rider must face the front door');
         }
-        const isBus = r.line === '66';
-        const rearMatrix = isBus ? matrix : rail.sectionMatrices[1];
-        const frontAnchor = isBus ? bus.doorSnapshots[0].anchors[0] : rail.doorAnchors[0][1];
-        const rearAnchor = isBus ? bus.doorSnapshots[0].anchors[1] : rail.doorAnchors[1][1];
-        boarding.begin();
-        boarding.add({
-          kind: r.line === '66' ? 'bus' : 'trolley', route: r, routeIndex: 0, runIndex, stopIndex, stopName: r.stops[stopIndex],
-          open: timing.open, active: true, elapsed: timing.elapsed, remaining: timing.remaining, vehicleMatrix: matrix,
-          rearMatrix, frontAnchor, rearAnchor, side: frontAnchor.side, line: r.line,
-          direction: r.line === '66' ? rows.get(r) : trolleyRow(r),
-        }, eye);
-        boarding.end(eye);
-        const snapshots = boarding.snapshotsReadonly();
-        for (const vehicle of snapshots) {
-          assert(vehicle.riders.some((rider) => rider.role === 'board'), 'boarding rider missing');
-          assert(vehicle.riders.some((rider) => rider.role === 'alight'), 'alighting rider missing');
-          for (const rider of vehicle.riders) {
-            assert(Number.isFinite(rider.x) && Number.isFinite(rider.y) && Number.isFinite(rider.z));
-            maxRiderDistance = Math.max(maxRiderDistance, Math.hypot(rider.x - eye.x, rider.z - eye.z));
-            const surfaceY = surface(rider.x, -rider.z);
-            minGrounded = Math.min(minGrounded, rider.y - surfaceY);
-            maxGrounded = Math.max(maxGrounded, rider.y - surfaceY);
-            if (rider.stride > 0) maxGait = Math.max(maxGait, rider.stride, Math.abs(rider.phase));
-          }
+        if (elapsed > dwell - 1 && p.role === 'board') { assert(!p.visible, 'rider still boarding as the doors close'); boarded++; }
+      }
+    }
+    for (const p of drawn) {
+      assert([p.x, p.y, p.z, p.yaw].every(Number.isFinite));
+      const alight = p.key.includes(':alight:');
+      const local = new THREE.Vector3(p.x, p.y, p.z).applyMatrix4(alight ? rearInverse : inverse);
+      const out = Math.abs(local.x), terrain = ground(p.x, -p.z);
+      const footing = p.y - terrain;
+      // Soles never drop below the platform or the street, and never rise above the sill.
+      const range = stats.footing[kind];
+      range[0] = Math.min(range[0], footing); range[1] = Math.max(range[1], footing);
+      if (!isBus && out > 1.7) assert(Math.abs(footing - PLATFORM) < .04, `trolley rider ${footing.toFixed(3)} m above the terrain on a ${PLATFORM} m platform`);
+      if (isBus) assert(p.y >= street(p.x, -p.z) - .005, `bus rider sunk ${(street(p.x, -p.z) - p.y).toFixed(4)} m into the street, ${out.toFixed(2)} m out`);
+      if (isBus && out > 1.8) assert(p.y <= street(p.x, -p.z) + CURB - ROAD + .04, 'bus rider floats');
+      if (isBus && out > CURB_OUT + .3) assert(Math.abs(footing - CURB) < .04, 'bus rider is not on the sidewalk');
+      const sill = new THREE.Vector3(0, spec.sill, local.z).applyMatrix4(alight ? vehicle.rearMatrix : vehicle.vehicleMatrix).y;
+      assert(p.y < sill + .06, 'rider above the door sill');
+      if (!isBus) assert(out < 3.97, 'rider left the platform');
+
+      const before = previous.get(p.key);
+      if (before) {
+        const dx = p.x - before.x, dz = p.z - before.z, moved = Math.hypot(dx, dz);
+        assert(moved < 2.05 * STEP + 1e-6, 'rider jumped');
+        assert(Math.abs(p.y - before.y) < .09, 'rider dropped or popped up');
+        const bend = Math.abs(Math.atan2(Math.sin(p.yaw - before.yaw), Math.cos(p.yaw - before.yaw)));
+        stats.maxTurn = Math.max(stats.maxTurn, bend);
+        // A rider's first half metre turns from facing the door to facing along the queue.
+        if (moved > 1e-4 && p.walk === 1 && before.settled) stats.minForward = Math.min(stats.minForward, (Math.sin(p.yaw) * dx + Math.cos(p.yaw) * dz) / moved);
+      }
+      const walked = (before?.walked ?? 0) + (before ? Math.hypot(p.x - before.x, p.z - before.z) : 0);
+      previous.set(p.key, { x: p.x, y: p.y, z: p.z, yaw: p.yaw, walked, settled: alight || walked > .5 });
+      if (alight) {
+        if (!alightStart.has(p.key)) {
+          alightStart.set(p.key, local.clone());
+          assert(out < 1.2, 'alighting rider must appear in the doorway');
+          assert(Math.abs(local.z - vehicle.rearAnchor.zLocal) < .1, 'alighting rider must use the rear door');
+        }
+        alightEnd.set(p.key, { out, along: Math.abs(local.z - vehicle.rearAnchor.zLocal), elapsed });
+      }
+    }
+    for (let i = 0; i < drawn.length; i++) for (let j = i + 1; j < drawn.length; j++)
+      stats.minSpacing = Math.min(stats.minSpacing, Math.hypot(drawn[i].x - drawn[j].x, drawn[i].z - drawn[j].z));
+  }
+  assert(boarded > 0 && alightEnd.size > 0, 'no complete exchange');
+  assert.equal(batch.count, 0, 'riders must be gone after their walk');
+  for (const end of alightEnd.values()) {
+    stats.walkOff[0] = Math.min(stats.walkOff[0], end.along);
+    stats.walkOff[1] = Math.max(stats.walkOff[1], end.along);
+  }
+  stats.exchanges++;
+}
+for (const r of routes) for (const [runIndex, run] of r.runs.slice(0, 4).entries())
+  for (let stopIndex = 0; stopIndex < r.stops.length; stopIndex++) checkExchange(r, run, runIndex, stopIndex);
+curbFrame = null;
+assert(maxOpen > 0.98, 'doors never fully opened during dwell');
+assert(stats.minSpacing >= .95, `riders ${stats.minSpacing.toFixed(2)} m apart`);
+assert(stats.minForward > .6, `rider walks ${stats.minForward.toFixed(2)} off its heading`);
+assert(stats.walkOff[0] >= 6 && stats.walkOff[1] <= 10, `walk-off ${stats.walkOff}`);
+assert(stats.footing.trolley[0] >= PLATFORM - .04, `ditch: trolley rider ${stats.footing.trolley[0]} m above the terrain`);
+assert(stats.footing.bus[0] >= ROAD - .001, `ditch: bus rider ${stats.footing.bus[0]} m above the terrain`);
+assert.equal(seenTypes.size, RIDER_TYPES.length, 'every character should appear');
+
+// The Coolidge Corner station buildings stand against the train: riders use a clear door and never enter a wall.
+{
+  const rings = JSON.parse(readFileSync('public/data/buildings.json', 'utf8'));
+  const list = (rings.features ?? rings.buildings ?? rings).filter((b) => ['bldg-fdf1b6a9', 'bldg-aa4e3a73'].includes(b.id));
+  assert.equal(list.length, 2, 'station buildings missing from the data');
+  const inside = (x, y) => list.some(({ rings: [c] }) => {
+    let hit = false;
+    for (let i = 0, j = c.length - 2; i < c.length; j = i, i += 2)
+      if ((c[i + 1] > y) !== (c[j + 1] > y) && x < (c[j] - c[i]) * (y - c[i + 1]) / (c[j + 1] - c[i + 1]) + c[i]) hit = !hit;
+    return hit;
+  });
+  const walled = new TransitBoarding(new THREE.Scene(), batch, street, inside);
+  for (const r of routes.filter((q) => q.line === 'Green-C')) {
+    const stop = r.stops.indexOf('Coolidge Corner');
+    for (const [runIndex, run] of r.runs.slice(0, 12).entries()) {
+      const vehicle = vehicleAt(r, run, runIndex, stop, 6);
+      const camera = new THREE.Vector3().setFromMatrixPosition(vehicle.vehicleMatrix);
+      let walk = 0;
+      for (let e = .1; e < 18; e += .1) {
+        walled.begin();
+        if (e < 12) walled.add({ ...vehicle, ...doorTiming(12 - e, 12) }, camera);
+        walled.end(camera, .1);
+        for (const p of batch.riders) {
+          assert(!inside(p.x, -p.z), `${p.key} is inside a station building ${e.toFixed(1)} s into the stop`);
+          if (p.key.includes(':alight:')) walk = Math.max(walk, Math.hypot(p.x - vehicle.rearAnchor.x, p.z - vehicle.rearAnchor.z));
         }
       }
+      assert(walk > 6 && walk < 10, `walk-off past the station building: ${walk.toFixed(1)} m`);
     }
   }
 }
-assert(maxOpen > 0.98, 'doors never fully opened during dwell');
-assert(maxGait > 0.5, 'limb gait never moved');
-assert(maxRiderDistance < 120, 'rider allocated beyond visibility radius');
-assert(minGrounded > -0.05 && maxGrounded < 1.1, `rider grounding outside expected range: ${minGrounded}..${maxGrounded}`);
+
+// The pool stays bounded, and the nearest vehicle is served first.
+{
+  const r = routes.find((q) => q.line === 'Green-C'), run = r.runs[0];
+  const near = vehicleAt(r, run, 0, 0, 1);
+  const camera = new THREE.Vector3().setFromMatrixPosition(near.vehicleMatrix);
+  for (const [low, cap] of [[false, PASSENGER_CAP], [true, PASSENGER_LOW_CAP]]) {
+    boarding.setQuality(low);
+    boarding.begin();
+    for (let i = 7; i >= 0; i--) {
+      const matrix = near.vehicleMatrix.clone(), rearMatrix = near.rearMatrix.clone();
+      matrix.elements[12] += i * 8; rearMatrix.elements[12] += i * 8;
+      boarding.add({ ...near, runIndex: 100 + i, vehicleMatrix: matrix, rearMatrix }, camera);
+    }
+    boarding.end(camera, 0, true);
+    assert.equal(boarding.boardingCount(), cap);
+    assert.equal(boarding.snapshotsReadonly()[0].runIndex, 100);
+    assert(boarding.snapshotsReadonly()[0].riders.filter((p) => p.role === 'board').every((p) => p.visible));
+  }
+}
 
 // Door leaf transforms must stay clear of the skin while fully closed and opened.
 const identity = new THREE.Matrix4();
@@ -274,4 +383,6 @@ for (const [spec, isBus] of [[TROLLEY_DOORS, false], [BUS_DOORS, true]]) {
 }
 
 assert.equal(trolleyRow(routes.find((r) => r.line === 'Green-D')), 2, 'Green-D sign row must remain unchanged');
-console.log({ checkedDwells, maxOpen: +maxOpen.toFixed(4), maxGait: +maxGait.toFixed(3), riderSurfaceRange: [+minGrounded.toFixed(3), +maxGrounded.toFixed(3)], deterministic: true });
+const round = (v) => Array.isArray(v) ? v.map(round) : +v.toFixed(3);
+console.log({ checkedDwells, maxOpen: round(maxOpen), exchanges: stats.exchanges, minSpacing: round(stats.minSpacing), walkOff: round(stats.walkOff),
+  trolleyFooting: round(stats.footing.trolley), busFooting: round(stats.footing.bus), minForward: round(stats.minForward), deterministic: true });

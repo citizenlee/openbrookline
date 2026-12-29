@@ -13,7 +13,7 @@ import { trolleys, type TrainBox } from './trolley';
 import { buses } from './bus';
 import type { LiveVehicle } from './liveTransit';
 import { carPose, laneCenters, overlapsBus, busGap, type BusBox } from './vehicleLanes';
-import { createPassengerBatch, PASSENGER_LOW_CAP, PASSENGER_CAP } from './transitPassengers';
+import { createPassengerBatch } from './transitPassengers';
 import { TransitBoarding, type BoardingVehicle } from './transitBoarding';
 import { doorAnchor, doorTiming, TROLLEY_DOORS, BUS_DOORS, type DoorTiming } from './transitDoors';
 
@@ -407,18 +407,43 @@ export class TrafficSim {
   }
 }
 
+/** Point-in-footprint test (outer rings), for keeping riders out of the station buildings. */
+function insideBuilding(buildings:()=>Array<{rings:number[][]}>|undefined) {
+  let source:unknown, boxes:{c:number[],x0:number,x1:number,y0:number,y1:number}[]=[];
+  return (x:number,y:number)=>{
+    const list=buildings();
+    if(list!==source) {
+      source=list;
+      boxes=(list??[]).map(({rings:[c]})=>{
+        const b={c,x0:Infinity,x1:-Infinity,y0:Infinity,y1:-Infinity};
+        for(let i=0;i<c.length;i+=2) {
+          b.x0=Math.min(b.x0,c[i]); b.x1=Math.max(b.x1,c[i]); b.y0=Math.min(b.y0,c[i+1]); b.y1=Math.max(b.y1,c[i+1]);
+        }
+        return b;
+      });
+    }
+    return boxes.some(({c,x0,x1,y0,y1})=>{
+      if(x<x0||x>x1||y<y0||y>y1) return false;
+      let inside=false;
+      for(let i=0,j=c.length-2;i<c.length;j=i,i+=2)
+        if((c[i+1]>y)!==(c[j+1]>y) && x<(c[j]-c[i])*(y-c[i+1])/(c[j+1]-c[i+1])+c[i]) inside=!inside;
+      return inside;
+    });
+  };
+}
+
 // Illustrative transit vehicles. Route 66 buses follow the baked timetable on
 // the right side of the road; Green Line C/D trolleys are animated from the
 // same timetable (see trolley.ts and bus.ts). Live MBTA positions are passed
 // into group.userData.schedule and replace the scheduled vehicles.
-export function transitVehicles(ground:Ground,world?:{transit?:{platforms?:Array<{id:string;name?:string;c:number[]}>}}) {
+export function transitVehicles(ground:Ground,world?:{transit?:{platforms?:Array<{id:string;name?:string;c:number[]}>};buildings?:Array<{rings:number[][]}>}) {
   const group=new THREE.Group();
   const bus=buses(ground);
   group.add(bus.group);
   const rail=trolleys(ground);
   group.add(rail.group);
   const passengers=createPassengerBatch(group as unknown as THREE.Scene);
-  const boarding=new TransitBoarding(group as unknown as THREE.Scene,passengers,(x,y,minLift)=>ground(x,y)+(minLift??0));
+  const boarding=new TransitBoarding(group as unknown as THREE.Scene,passengers,(x,y,minLift)=>ground(x,y)+(minLift??0),insideBuilding(()=>world?.buildings));
   group.userData.trains=rail.boxes;
   group.userData.buses=bus.boxes;
   group.userData.passengers=passengers;
@@ -430,7 +455,7 @@ export function transitVehicles(ground:Ground,world?:{transit?:{platforms?:Array
   group.userData.busReady=()=>bus.ready();
   group.userData.busStates=()=>bus.doorSnapshots;
   group.userData.setSurface=(surface:(x:number,y:number,minLift?:number)=>number)=>boarding.setSurface(surface);
-  group.userData.setQuality=(low:boolean)=>{boarding.setQuality(low);passengers.mesh.count=Math.min(passengers.mesh.count,low?PASSENGER_LOW_CAP:PASSENGER_CAP);};
+  group.userData.setQuality=(low:boolean)=>boarding.setQuality(low);
 
   let elapsed=0,last=-1;
   group.userData.schedule=(data:Service,day:number,minute:number,dt:number,eye:THREE.Vector3|null,tripTime?:number,live?:LiveVehicle[]|null,seek=false,quality='high',onboard=false)=>{
@@ -440,9 +465,9 @@ export function transitVehicles(ground:Ground,world?:{transit?:{platforms?:Array
     rail.begin();
     boarding.begin();
     boarding.setQuality(quality==='low');
-    boarding.setVisibility(quality==='low'?55:95);
+    boarding.setVisibility(quality==='low'?55:85);
     const place = (r: Route, runIndex: number, stop: number, timing: DoorTiming,
-      x: number, y: number, draw: (hidden: boolean) => void) => {
+      x: number, y: number, draw: (hidden: boolean) => void, liveId?: string) => {
       const isBus = r.line === '66';
       const states = isBus ? bus.doorSnapshots : rail.doorSnapshots;
       const before = states.length;
@@ -458,7 +483,7 @@ export function transitVehicles(ground:Ground,world?:{transit?:{platforms?:Array
         stopIndex:stop, stopName:r.stops[stop] ?? '', ...timing, vehicleMatrix:matrix, rearMatrix,
         frontAnchor:doorAnchor(matrix, spec.centers[isBus ? 0 : 1], side, spec, isBus),
         rearAnchor:doorAnchor(rearMatrix, spec.centers[1], isBus ? side : -side, spec, isBus),
-        side, line:r.line, direction,
+        side, line:r.line, direction, liveId,
       };
       boarding.add(vehicle,eye);
     };
@@ -471,7 +496,7 @@ export function transitVehicles(ground:Ground,world?:{transit?:{platforms?:Array
       place(r, -1, v.stoppedAt, timing, v.x, v.y, hidden => {
         if (r.line === '66') bus.placeAt(r,v.d,v.row,hidden,v.speed,-1,v.stoppedAt,timing.open,timing.active);
         else rail.placeLive(r,v.d,v.row,1,hidden,v.speed,-1,v.stoppedAt,timing.open,timing.active,world);
-      });
+      }, v.id);
     }
     for (const r of data.routes) {
       if (live && r.line !== 'Green-D') continue;
@@ -487,7 +512,7 @@ export function transitVehicles(ground:Ground,world?:{transit?:{platforms?:Array
     }
     bus.end();
     rail.end();
-    boarding.end(eye);
+    boarding.end(eye,dt,seek);
   };
   return group;
 }

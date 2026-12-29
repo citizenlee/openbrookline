@@ -3,9 +3,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { progress, type Route } from './timetable';
 import { ENV } from './env';
 import { carContact, contactPlane } from './contact';
-import { mergeGeos } from './ride';
 import { BUS_HALF_LENGTH, type BusBox } from './vehicleLanes';
-import { loadBusModel } from './busModel';
+import { loadBusModel, transitGlazing, transitSign, transitLamp } from './busModel';
 import { swapModel } from './vehicleModel';
 import { BUS_DOORS, doorLeafMatrix, doorTiming, type DoorAnchor } from './transitDoors';
 
@@ -52,12 +51,12 @@ function busGeo() {
   const parts: Part[] = [
     box(2.46, 1.03, 11.7, 0, .86, 0, SILVER), // lower body
     box(2.50, .26, 11.79, 0, 1.24, 0, YELLOW), // MBTA yellow stripe
-    box(2.42, 1.26, 11.12, 0, 1.99, 0, GLASS, 1), // window band
+    box(2.42, 1.26, 11.12, 0, 1.99, 0, GLASS, 0), // window band
     box(2.48, .32, 11.28, 0, 2.72, 0, SILVER), // upper body
     box(1.88, .29, 6, 0, 3.01, -.7, ROOF), // roof
     box(1.5, .18, 2.2, 0, 3.24, -1.5, EQUIP), // roof equipment
-    box(2.2, 1.25, .06, 0, 1.98, 5.86, WIND, .35), // windscreen
-    box(2.0, 1.0, .06, 0, 2.05, -5.86, WIND, .35), // rear window
+    box(2.2, 1.25, .06, 0, 1.98, 5.86, WIND, 0), // windscreen
+    box(2.0, 1.0, .06, 0, 2.05, -5.86, WIND, 0), // rear window
     box(2.46, .28, .22, 0, .48, 5.89, DARK), // front bumper
     box(2.46, .28, .22, 0, .48, -5.89, DARK), // rear bumper
     box(2.1, .16, 9.8, 0, .40, 0, SKIRT), // skirt
@@ -88,7 +87,7 @@ function doorLeafGeo(kind: 'front' | 'rear') {
     const isGlass = Math.abs(z) < BUS_DOORS.width * .17 && Math.abs(y - glassY) < (kind === 'front' ? .40 : .44);
     const color = isGlass ? glass : Math.abs(y) > BUS_DOORS.height * .44 ? seam : door;
     col[i * 3] = color.r; col[i * 3 + 1] = color.g; col[i * 3 + 2] = color.b;
-    glow[i] = isGlass ? .55 : 0;
+    glow[i] = 0;
   }
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setAttribute('aGlow', new THREE.Float32BufferAttribute(glow, 1));
@@ -113,22 +112,18 @@ function signTexture() {
 
 function signGeo() {
   return mergeGeometries([
-    new THREE.PlaneGeometry(1.45, .26).translate(0, 2.72, 5.91),
-    new THREE.PlaneGeometry(1.50, .22).rotateY(Math.PI / 2).translate(1.255, 2.72, 3.6),
-    new THREE.PlaneGeometry(1.50, .22).rotateY(-Math.PI / 2).translate(-1.255, 2.72, 3.6),
+    transitSign(2.72, 5.63),
+    new THREE.PlaneGeometry(1.50, .22).rotateY(Math.PI / 2).translate(1.205, 2.72, 2.8),
+    new THREE.PlaneGeometry(1.50, .22).rotateY(-Math.PI / 2).translate(-1.205, 2.72, 2.8),
   ]);
 }
 
 function lampGeo() {
-  const parts: THREE.BufferGeometry[] = [];
-  for (const x of [-.9, .9]) parts.push(new THREE.CircleGeometry(.15, 12).translate(x, .84, 5.915));
-  return mergeGeos(parts);
+  return transitLamp(.9, .84, 5.675, .49);
 }
 
 function tailGeo() {
-  const parts: THREE.BufferGeometry[] = [];
-  for (const x of [-.9, .9]) parts.push(new THREE.BoxGeometry(.34, .15, .03).translate(x, .84, -5.915));
-  return mergeGeos(parts);
+  return transitLamp(1.02, 1.15, -5.625, Math.PI - .65);
 }
 
 export function buses(ground: Ground) {
@@ -144,7 +139,7 @@ export function buses(ground: Ground) {
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.,.80,.52)*vGlow*uNight*.85;');
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.,.53,.21)*vGlow*uNight*.85;');
   };
 
   const mesh = new THREE.InstancedMesh(busGeo(), bodyMat, CAP);
@@ -189,6 +184,7 @@ export function buses(ground: Ground) {
 
   group.add(mesh, signs, lamps, tails, contact, frontDoors, rearDoors);
 
+  let syncGlass: (() => void) | undefined;
   void loadBusModel().then((model) => {
     if (!model) return;
     swapModel(
@@ -197,6 +193,12 @@ export function buses(ground: Ground) {
       model.materials,
       bodyMat,
     );
+    syncGlass = transitGlazing(group, [
+      [mesh, model.glass],
+      [frontDoors, model.frontDoorGlass],
+      [rearDoors, model.rearDoorGlass],
+    ]);
+    syncGlass();
     loaded = true;
   });
 
@@ -261,6 +263,7 @@ export function buses(ground: Ground) {
     frontDoors.instanceMatrix.needsUpdate = true;
     rearDoors.instanceMatrix.needsUpdate = true;
     signRow.needsUpdate = true;
+    syncGlass?.();
     const on = ENV.uNight.value > .35 || ENV.uWet.value > .3 || ENV.uSnow.value > .3;
     lampMat.color.setScalar(on ? 3 : .95);
     tailMat.color.setRGB(on ? 2.2 : .56, .018, .008);
