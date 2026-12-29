@@ -16,9 +16,11 @@ const [
   { TROLLEY_DOORS, BUS_DOORS, doorTiming, doorLeafMatrix },
   { createPassengerBatch, PASSENGER_CAP, PASSENGER_LOW_CAP, RIDER_TYPES },
   { TransitBoarding }, { LiveTransit },
+  { RoadNet }, { fitWidths }, { buildBusPath }, { buildStreets }, { riderSurface },
 ] = await Promise.all([
   '/src/trolley.ts', '/src/bus.ts', '/src/traffic.ts', '/src/timetable.ts',
   '/src/transitDoors.ts', '/src/transitPassengers.ts', '/src/transitBoarding.ts', '/src/liveTransit.ts',
+  '/src/roadnet.ts', '/src/roadFit.ts', '/src/busPath.ts', '/src/linear.ts', '/src/rider/surface.ts',
 ].map((path) => loader.ssrLoadModule(path))).finally(() => loader.close());
 
 import * as THREE from 'three';
@@ -346,6 +348,66 @@ assert.equal(seenTypes.size, RIDER_TYPES.length, 'every character should appear'
       }
       assert(walk > 6 && walk < 10, `walk-off past the station building: ${walk.toFixed(1)} m`);
     }
+  }
+}
+
+// Northbound Route 66 at Coolidge Corner, on the drawn streets: both doors face the curb and nobody steps into the road.
+{
+  globalThis.requestAnimationFrame = (fn) => fn();
+  document.createElementNS = () => ({ addEventListener() {} });
+  const read = (name) => JSON.parse(readFileSync(`public/data/${name}.json`, 'utf8'));
+  const roads = read('roads').features, net = new RoadNet(roads);
+  await fitWidths(net, false);
+  const { streets } = await buildStreets(roads, ground, net, read('transit').rails);
+  const drawn = riderSurface([streets], ground);
+  const { position, aRInfo } = streets.geometry.attributes;
+  const only = (code) => {
+    const points = [];
+    for (let i = 0; i < position.count; i++)
+      if (aRInfo.getX(i) === code) points.push(position.getX(i), position.getY(i), position.getZ(i));
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+    return riderSurface([new THREE.Mesh(g)], () => -Infinity);
+  };
+  const walk = only(1), crossing = only(2);
+  const [x1, y1, x2, y2] = roads.find((road) => road.id === 'osm-way-1284553406').c;
+  assert(Number.isFinite(crossing((x1 + x2) / 2, (y1 + y2) / 2)), 'Harvard Street crosswalk missing from drawn streets');
+  const source = routes.find((q) => q.line === '66' && rows.get(q) === 0);
+  const r = { ...source, busPath: buildBusPath(net, source) };
+  const stopIndex = r.stops.indexOf('Harvard St @ Beacon St');
+  const d = r.path.slice(1, r.indices[stopIndex] + 1)
+    .reduce((sum, [x, y], i) => sum + Math.hypot(x - r.path[i][0], y - r.path[i][1]), 0);
+  bus.begin(); bus.placeAt(r, d, 0, false, 0, 0, stopIndex, 1, true); bus.end();
+  const matrix = bus.pose.clone(), inverse = matrix.clone().invert();
+  const [frontAnchor, rearAnchor] = bus.doorSnapshots[0].anchors;
+  const world = (out, z) => { const p = new THREE.Vector3(-out, 0, z).applyMatrix4(matrix); return [p.x, -p.z]; };
+  const paved = (x, y) => walk(x, y) >= drawn(x, y) - .02;
+  for (const c of BUS_DOORS.centers) for (const z of [c - BUS_DOORS.width / 2, c, c + BUS_DOORS.width / 2])
+    assert(paved(...world(1.72, z)), `no sidewalk outside the bus door at ${z.toFixed(2)}`);
+  for (let z = -6; z <= 9; z += .1) for (const out of [-1.3, 0, 1.3])
+    assert(crossing(...world(out, z)) === -Infinity, 'bus stands on, or within 3 m of, the crosswalk');
+  const trees = read('trees').features
+    .filter((t) => Math.hypot(t.x - matrix.elements[12], t.y + matrix.elements[14]) < 20);
+  assert(trees.some((t) => t.id === 'tree-353'), 'street tree missing at the Coolidge Corner berth');
+  // The route index seeds the walk-off distance. Check the route alone and in the full timetable.
+  for (const routeIndex of new Set([0, routes.indexOf(source)])) {
+    const stop = new TransitBoarding(new THREE.Scene(), batch, drawn);
+    const camera = new THREE.Vector3().setFromMatrixPosition(matrix);
+    const vehicle = { kind: 'bus', route: r, routeIndex, runIndex: 0, stopIndex, stopName: r.stops[stopIndex],
+      vehicleMatrix: matrix, rearMatrix: matrix, frontAnchor, rearAnchor, side: -1, line: '66', direction: 0 };
+    let steps = 0;
+    for (let e = .05; e < 14; e += .05) {
+      stop.begin();
+      if (e < 6) stop.add({ ...vehicle, ...doorTiming(6 - e, 6) }, camera);
+      stop.end(camera, .05);
+      for (const p of batch.riders) {
+        if (-new THREE.Vector3(p.x, p.y, p.z).applyMatrix4(inverse).x < 1.72) continue;
+        assert(paved(p.x, -p.z), `${p.key} is off the sidewalk ${e.toFixed(2)} s into the stop`);
+        assert(trees.every((t) => Math.hypot(t.x - p.x, t.y + p.z) > .6), `${p.key} walks into a street tree`);
+        steps++;
+      }
+    }
+    assert(steps > 100, 'no riders at the Coolidge Corner berth');
   }
 }
 

@@ -91,6 +91,12 @@ function directedPath(net: RoadNet, route: Route) {
   return {legs,total:legs.at(-1)!.start + last.along};
 }
 
+/** Berths set back along the lane from the mapped stop point, in metres, so both doors
+ * face straight curb clear of the crosswalk. Estimated: see BASELINE.md. */
+const BERTHS = [
+  { x: 1588.4, y: 1936.7, back: 8.5 }, // Harvard St @ Beacon St, northbound
+];
+
 export function buildBusPath(net: RoadNet, route: Route): BusPath {
   const {legs,total} = directedPath(net,route);
   const length = pathLength(route);
@@ -113,6 +119,8 @@ export function buildBusPath(net: RoadNet, route: Route): BusPath {
       const dist = Math.hypot(x-a-q*hx,y-b-q*hy);
       if (dist < best) { best = dist; s = leg.start+q; }
     }
+    const berth = BERTHS.find(b => Math.hypot(b.x-x,b.y-y) < 1);
+    if (berth) s -= berth.back;
     return {d:chain(route)[i],s};
   });
   anchors[0].s = 0; anchors.at(-1)!.s = total;

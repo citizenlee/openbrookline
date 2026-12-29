@@ -227,3 +227,4 @@ The local scene copy loads six illustrative Rocketbox poses and four street prop
 - Added `scripts/check_transit_boarding.mjs` and included it with both GLB checks in `npm run verify`.
 - Fixed normal camera visibility, travel-right platform selection, independent section transforms, graded sill heights, rider transitions and GLB material cleanup. Live C and 66 exchanges follow each vehicle’s reported stop state.
 - Expanded boarding checks to cover both Coolidge directions, elevated slopes, distinct section poses, gait attributes and simulated live reports without scheduled runs.
+- Set the northbound Route 66 berth at Harvard and Beacon back 8.5 m so both doors face the sidewalk. The boarding check now tests the drawn sidewalk and crosswalk and checks that riders clear nearby trees.
