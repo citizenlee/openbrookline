@@ -1,4 +1,4 @@
-import { pathLength, pointAt, type Route, type Service } from './timetable';
+import { pathLength, routePose, type Route, type Service } from './timetable.ts';
 
 // Live MBTA vehicle positions for Green Line C and Route 66. Polls the public
 // MBTA V3 API from the browser (CORS enabled, no key), snaps each vehicle to
@@ -249,7 +249,10 @@ export class LiveTransit {
       const speed = Number.isFinite(rv.speed) ? Math.max(0, rv.speed!) : 0;
       const existing = this.vehiclesById.get(rv.id);
       if (existing) {
-        if (existing.routeIndex !== best.routeIndex) existing.d = d;
+        if (existing.routeIndex !== best.routeIndex) {
+          existing.d = d;
+          Object.assign(existing,routePose(route,d));
+        }
         existing.line = rv.line;
         existing.routeIndex = best.routeIndex;
         existing.directionId = rv.directionId;
@@ -264,7 +267,7 @@ export class LiveTransit {
       } else {
         this.vehiclesById.set(rv.id, {
           id: rv.id, line: rv.line, routeIndex: best.routeIndex,
-          directionId: rv.directionId, d, x, y, heading: best.heading,
+          directionId: rv.directionId, d, ...routePose(route,d),
           row: signRow(route), speed, updatedAt: rv.updatedAt,
           reportedD: d, reportedAt: rv.updatedAt, lastSeen: now,
         });
@@ -290,17 +293,16 @@ export class LiveTransit {
       const age = Math.max(0, Math.min(30, (now - v.reportedAt) / 1000));
       const desired = Math.max(0, Math.min(len, v.reportedD + v.speed * age));
       const delta = desired - v.d;
-      if (delta < -60 || delta > 150) {
+      // A later GPS fix can be behind the extrapolated bus. Hold until it
+      // catches up, and approach a large forward correction at bounded speed.
+      if (v.line !== '66' && (delta < -60 || delta > 150)) {
         v.d = desired;
       } else {
         const fwd = Math.min(20, v.speed + 6);
-        const step = delta > 0 ? Math.min(delta, fwd * dt) : Math.max(delta, -2 * dt);
+        const step = delta > 0 ? Math.min(delta, fwd * dt) : v.line === '66' ? 0 : Math.max(delta, -2 * dt);
         v.d = Math.max(0, Math.min(len, v.d + step));
       }
-      const [x, y] = pointAt(route, v.d);
-      const [ax, ay] = pointAt(route, v.d - 5), [bx, by] = pointAt(route, v.d + 5);
-      v.x = x; v.y = y;
-      v.heading = Math.atan2(bx - ax, by - ay);
+      Object.assign(v,routePose(route,v.d));
     }
   }
 

@@ -1,7 +1,8 @@
 // A street network built from the OSM ways in roads.json, shared by bike and
 // drive modes (where am I, which way is the street going, is it one-way) and
 // by simulated traffic (a directed graph of road segments).
-import type { Road } from './data';
+import type { VehiclePose } from './vehicleLanes.ts';
+import type { Road } from './data.ts';
 
 export const DRIVABLE = new Set(['motorway', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential', 'unclassified', 'living_street', 'service']);
 
@@ -20,15 +21,17 @@ const CELL = 30;
 const k2 = (gx: number, gy: number) => gx * 100003 + gy;
 
 export class RoadNet {
+  roads: Road[];
   segs: Seg[] = [];
   private grid = new Map<number, number[]>();
   nodes: [number, number][] = [];
   private nodeIdx = new Map<string, number>();
   /** directed edges for traffic: [segIndex, forward] */
-  edges: { seg: number; fwd: boolean; from: number; to: number }[] = [];
+  edges: { seg: number; fwd: boolean; from: number; to: number; through?: (d: number) => VehiclePose | undefined }[] = [];
   out: number[][] = [];
 
-  constructor(public roads: Road[]) {
+  constructor(roads: Road[]) {
+    this.roads = roads;
     roads.forEach((r, ri) => {
       if (r.tunnel && r.hw === 'motorway') return;
       const drive = r.kind === 'road' && DRIVABLE.has(r.hw);

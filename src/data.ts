@@ -101,7 +101,7 @@ export interface Road extends Correctable {
   /** width in the data when the viewer drew the street narrower to fit its mapped sidewalks (roadFit.ts) */
   wTag?: number;
   kind: 'road' | 'sidewalk' | 'crossing' | 'cycleway' | 'path' | 'steps' | 'pedestrian';
-  hw: string; name?: string; ref?: string; w: number; wSrc: string; lanes?: number; oneway?: boolean; maxspeed?: string;
+  hw: string; name?: string; ref?: string; w: number; wSrc: string; lanes?: number; lanesForward?: number; lanesBackward?: number; oneway?: boolean; maxspeed?: string;
   surface?: string; bike?: string; bikeKind?: 'track' | 'buffered' | 'lane' | 'shared'; bikeContra?: boolean;
   /** per-side bike facility relative to the stored direction of c; Dir: 1 with it, -1 against, 0 both ways */
   bikeL?: BikeSideKind; bikeR?: BikeSideKind; bikeLDir?: number; bikeRDir?: number; osmWidthSuspect?: string; bridge?: boolean; tunnel?: boolean; layer?: number; c: number[];

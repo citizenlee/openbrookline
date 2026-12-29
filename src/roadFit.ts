@@ -1,5 +1,6 @@
-import type { RoadNet } from './roadnet';
-import { nextFrame } from './data';
+import type { RoadNet } from './roadnet.ts';
+
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
 
 /**
  * Many OSM width tags in Brookline are right-of-way widths (40, 50 or 80 ft): drawn literally, asphalt
@@ -7,7 +8,7 @@ import { nextFrame } from './data';
  * sidewalks are mapped, narrow the drawn street to the gap between them. ESTIMATED: see BASELINE.md.
  * The tag itself is kept in wTag for the inspector and for corrections. Nothing is ever widened.
  */
-export async function fitWidths(net: RoadNet) {
+export async function fitWidths(net: RoadNet, yieldFrames = true) {
   const roads = net.roads, own = new Map<number, number[]>();
   net.segs.forEach((s, i) => {
     const r = roads[s.ri];
@@ -19,7 +20,7 @@ export async function fitWidths(net: RoadNet) {
   const fitted = new Map<number, number>();
   let start = performance.now();
   for (const [ri, segs] of own) {
-    if (performance.now() - start > 14) { await nextFrame(); start = performance.now(); }
+    if (yieldFrames && performance.now() - start > 14) { await nextFrame(); start = performance.now(); }
     const r = roads[ri], sides: [number[], number[]] = [[], []];
     for (const i of segs) {
       const s = net.segs[i], n = Math.max(1, Math.round(s.len / 5));

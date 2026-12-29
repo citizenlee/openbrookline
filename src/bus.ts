@@ -1,17 +1,17 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { pointAt, progress, type Route } from './timetable';
+import { progress, type Route } from './timetable';
 import { ENV } from './env';
 import { carContact, contactPlane } from './contact';
 import { mergeGeos } from './ride';
-import { DRIVABLE } from './roadnet';
-import type { Road } from './data';
+import { BUS_HALF_LENGTH, type BusBox } from './vehicleLanes';
 
 // Illustrative MBTA Route 66 buses: silver/white body with the MBTA yellow
 // stripe, dark windows, amber destination signs and lamps that glow at dusk,
 // night, rain and snow. Geometry, livery and signs are illustrative (see
 // BASELINE.md). Buses follow the baked timetable on the right side of the road.
 type Ground = (x: number, y: number) => number;
+
 
 const CAP = 48;
 const SILVER = 0xd9dcdc, YELLOW = 0xffc72c, GLASS = 0x132835, ROOF = 0xb3b7b5, EQUIP = 0x8f979a;
@@ -114,44 +114,8 @@ function tailGeo() {
   return mergeGeos(parts);
 }
 
-// Bus placement relative to the OSM road centreline: a lane-width to the right
-// of the centreline in the direction of travel, snapped to the nearest
-// drivable road segment that runs roughly parallel to the bus heading.
-const LANE_OFFSET = 3.2;
-const SNAP_RADIUS = 12;
-const PARALLEL_COS = 0.85;
-const CELL = 30;
-const cellKey = (gx: number, gy: number) => gx * 100003 + gy;
-
-interface CentreSeg { ax: number; ay: number; bx: number; by: number; len: number; hx: number; hy: number; halfW: number }
-
-function centrelineGrid(roads: Road[]) {
-  const segs: CentreSeg[] = [];
-  const grid = new Map<number, number[]>();
-  for (const r of roads) {
-    if (r.kind !== 'road' || !DRIVABLE.has(r.hw)) continue;
-    if (r.tunnel && r.hw === 'motorway') continue;
-    for (let i = 0; i + 3 < r.c.length; i += 2) {
-      const ax = r.c[i], ay = r.c[i + 1], bx = r.c[i + 2], by = r.c[i + 3];
-      const len = Math.hypot(bx - ax, by - ay);
-      if (len < 0.05) continue;
-      const si = segs.length;
-      segs.push({ ax, ay, bx, by, len, hx: (bx - ax) / len, hy: (by - ay) / len, halfW: r.w / 2 });
-      const minx = Math.min(ax, bx) - SNAP_RADIUS, maxx = Math.max(ax, bx) + SNAP_RADIUS;
-      const miny = Math.min(ay, by) - SNAP_RADIUS, maxy = Math.max(ay, by) + SNAP_RADIUS;
-      for (let gx = Math.floor(minx / CELL); gx <= Math.floor(maxx / CELL); gx++)
-        for (let gy = Math.floor(miny / CELL); gy <= Math.floor(maxy / CELL); gy++) {
-          const k = cellKey(gx, gy);
-          if (!grid.has(k)) grid.set(k, []);
-          grid.get(k)!.push(si);
-        }
-    }
-  }
-  return { segs, grid };
-}
-
-export function buses(ground: Ground, roads: Road[] = []) {
-  const { segs, grid } = centrelineGrid(roads);
+export function buses(ground: Ground) {
+  const boxes: BusBox[] = [];
   const group = new THREE.Group();
   group.name = 'buses';
 
@@ -203,7 +167,7 @@ export function buses(ground: Ground, roads: Road[] = []) {
   const pose = new THREE.Matrix4();
   let n = 0;
 
-  function begin() { n = 0; }
+  function begin() { n = 0; boxes.length = 0; }
 
   function placePose(m: THREE.Matrix4, row: number) {
     if (n >= CAP) return;
@@ -214,44 +178,13 @@ export function buses(ground: Ground, roads: Road[] = []) {
     n++;
   }
 
-  function placeAt(r: Route, d: number, row: number, hidden: boolean) {
-    if (hidden || n >= CAP) return;
-    const [x, y] = pointAt(r, d);
-    const [ax, ay] = pointAt(r, d - 5), [bx, by] = pointAt(r, d + 5);
-    const heading = Math.atan2(bx - ax, by - ay);
-    // Right of travel is (cos heading, -sin heading) in data coordinates.
-    const tx = Math.sin(heading), ty = Math.cos(heading);
-    let px = x + 1.6 * Math.cos(heading), py = y - 1.6 * Math.sin(heading);
-    // Snap to the nearest drivable centreline segment roughly parallel to the
-    // bus heading, then sit a lane-width to the right of that centreline.
-    let best: CentreSeg | null = null, bestT = 0, bestD = SNAP_RADIUS, bestDot = 0;
-    const seen = new Set<number>();
-    const g0x = Math.floor((x - SNAP_RADIUS) / CELL), g1x = Math.floor((x + SNAP_RADIUS) / CELL);
-    const g0y = Math.floor((y - SNAP_RADIUS) / CELL), g1y = Math.floor((y + SNAP_RADIUS) / CELL);
-    for (let gx = g0x; gx <= g1x; gx++)
-      for (let gy = g0y; gy <= g1y; gy++)
-        for (const si of grid.get(cellKey(gx, gy)) || []) {
-          if (seen.has(si)) continue;
-          seen.add(si);
-          const s = segs[si];
-          const dot = tx * s.hx + ty * s.hy;
-          if (Math.abs(dot) < PARALLEL_COS) continue;
-          const t = Math.max(0, Math.min(1, ((x - s.ax) * s.hx + (y - s.ay) * s.hy) / s.len));
-          const qx = s.ax + s.hx * s.len * t, qy = s.ay + s.hy * s.len * t;
-          const dist = Math.hypot(x - qx, y - qy);
-          if (dist > SNAP_RADIUS) continue;
-          if (!best || dist < bestD || (dist === bestD && s.halfW > best.halfW)) {
-            best = s; bestT = t; bestD = dist; bestDot = dot;
-          }
-        }
-    if (best) {
-      const qx = best.ax + best.hx * best.len * bestT, qy = best.ay + best.hy * best.len * bestT;
-      // Left normal of the segment is (-hy, hx); right of travel is the
-      // opposite side when the segment runs with the bus heading.
-      const side = bestDot > 0 ? -1 : 1;
-      px = qx + side * LANE_OFFSET * -best.hy;
-      py = qy + side * LANE_OFFSET * best.hx;
-    }
+  function placeAt(r: Route, d: number, row: number, hidden: boolean, speed = 0) {
+    if (n >= CAP) return;
+    if (!r.busPath) throw Error('Bus route has no matched road path');
+    const {x:px, y:py, hx, hy} = r.busPath.at(d);
+    const heading = Math.atan2(hx, hy);
+    boxes.push({ x: px, y: py, hx, hy, half: BUS_HALF_LENGTH, speed });
+    if (hidden) return;
     pose.makeRotationY(Math.PI - heading).setPosition(px, ground(px, py) + .3, -py);
     placePose(pose, row);
   }
@@ -259,7 +192,8 @@ export function buses(ground: Ground, roads: Road[] = []) {
   function place(r: Route, run: number[], now: number, hidden: boolean) {
     const d = progress(r, run, now).d;
     const north = r.path[r.path.length - 1][1] > r.path[0][1];
-    placeAt(r, d, north ? 0 : 1, hidden);
+    const speed = progress(r, run, now + .5).d - progress(r, run, now - .5).d;
+    placeAt(r, d, north ? 0 : 1, hidden, speed);
   }
 
   function end() {
@@ -275,5 +209,5 @@ export function buses(ground: Ground, roads: Road[] = []) {
     signMat.color.setScalar(1 + .5 * ENV.uNight.value);
   }
 
-  return { group, begin, place, placeAt, end };
+  return { group, boxes, begin, place, placeAt, end };
 }

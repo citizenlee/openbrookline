@@ -1,3 +1,4 @@
+import { laneCenters, PARKING_WIDTH } from './vehicleLanes';
 import { MovementKeys, trackPointer } from './input';
 // Bike, drive and jet pack modes: simple, forgiving physics with weather-dependent
 // grip, street-network awareness (one-way streets, bike lanes, curbs) and a chase camera.
@@ -220,9 +221,9 @@ export class RideControls {
       if ((r.oneway && travel < 0) || Math.abs(s.hx * wx + s.hy * wy) < 0.8) continue;
       const hx = s.hx * travel, hy = s.hy * travel;
       const lane = kind === 'bike' ? laneFor(r, travel) : null;
-      const curb = s.halfW - ((travel > 0 ? r.parkRight : r.parkLeft) ? 3.3 : 1.1);
+      const curb = s.halfW - ((travel > 0 ? r.parkRight : r.parkLeft) ? PARKING_WIDTH + 1.1 : 1.1);
       const offs = kind === 'bike' ? [lane ? -lane.centre * travel : curb, curb, curb - 1, curb - 2]
-        : [Math.min(s.halfW * 0.5, 2.4), Math.min(s.halfW * 0.5, 2.4) + 1, 1.6];
+        : laneCenters(r, travel).map(c => -c);
       const L = kind === 'bike' ? 0.95 : 2.35, W = kind === 'bike' ? 0.4 : 1;
       for (let d = 0.5; d < s.len; d += 1) for (const [k, off] of offs.entries()) {
         const px = s.ax + s.hx * d + hy * off, py = s.ay + s.hy * d - hx * off; // right of travel = (hy, -hx)
@@ -282,14 +283,20 @@ export class RideControls {
     const dx = fwd ? s.hx : -s.hx, dy = fwd ? s.hy : -s.hy;
     // signed offset, + = left of the stored direction (same convention as Near.side and bikelane.ts)
     let off: number;
-    if (this.kind === 'drive') off = r.oneway ? 0 : -(fwd ? 1 : -1) * Math.min(s.halfW * 0.5, 2);
-    else {
+    if (this.kind === 'drive') {
+      const travel = fwd ? 1 : -1, centre = laneCenters(r, travel)[0];
+      if (centre == null) return false;
+      off = travel * centre;
+    } else {
       const lane = r.kind === 'road' ? laneFor(r, fwd ? 1 : -1) : null;
-      off = lane ? lane.centre : r.kind === 'road' ? -(fwd ? 1 : -1) * Math.max(0, s.halfW - ((fwd ? r.parkRight : r.parkLeft) ? 3.3 : 1.0)) : 0;
+      off = lane ? lane.centre : r.kind === 'road' ? -(fwd ? 1 : -1) * Math.max(0, s.halfW - ((fwd ? r.parkRight : r.parkLeft) ? PARKING_WIDTH + 1.1 : 1.0)) : 0;
     }
     const lx = -s.hy, ly = s.hx; // left normal of the stored direction
     let px = n.px + lx * off, py = n.py + ly * off;
-    if (this.fp.inside(px, py) || this.obstacleAt?.(px, py, this.kind === 'bike' ? .9 : 2.4)) { px = n.px; py = n.py; }
+    if (this.fp.inside(px, py) || this.obstacleAt?.(px, py, this.kind === 'bike' ? .9 : 2.4)) {
+      if (this.kind === 'drive') return false;
+      px = n.px; py = n.py;
+    }
     this.x = px; this.y = py;
     this.heading = Math.atan2(dx, dy);
     this.vx = this.vy = 0;
@@ -412,10 +419,12 @@ export class RideControls {
         // keep to the right side (bikes: inside the drawn bike lane): target signed offset, + = left of the stored direction
         const travel: 1 | -1 = sameDir ? 1 : -1;
         let targetSigned: number;
-        if (car) targetSigned = road?.oneway ? 0 : -travel * Math.min(n.seg.halfW * 0.5, 2);
-        else if (road?.kind === 'road') {
+        if (car) {
+          const centres = road ? laneCenters(road,travel) : [];
+          targetSigned = centres.map(c=>c*travel).sort((a,b)=>Math.abs(a-n.side)-Math.abs(b-n.side))[0] ?? n.side;
+        } else if (road?.kind === 'road') {
           const lane = laneFor(road, travel);
-          targetSigned = lane ? lane.centre : -travel * Math.max(0, n.seg.halfW - ((sameDir ? road.parkRight : road.parkLeft) ? 3.3 : 1.3));
+          targetSigned = lane ? lane.centre : -travel * Math.max(0, n.seg.halfW - ((sameDir ? road.parkRight : road.parkLeft) ? PARKING_WIDTH + 1.1 : 1.3));
         } else targetSigned = 0;
         // positive err: move to our right
         const err = (n.side - targetSigned) * travel;

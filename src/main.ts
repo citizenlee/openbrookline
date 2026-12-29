@@ -32,6 +32,7 @@ import { RideControls, brakingDecel, type RideKind } from './ride';
 import { Atmosphere, WEATHER, QUALITY, type Weather, type Quality } from './atmosphere';
 import { TrafficSim, transitVehicles, DAYS, MONTHS } from './traffic';
 import type { TrainBox } from './trolley';
+import { BUS_HALF_WIDTH, type BusBox } from './vehicleLanes';
 import { LiveTransit } from './liveTransit';
 import { renderInspector, correctionTemplate, selectionCentre, type Selection } from './inspector';
 import { ConstructionLayer, constructionCard } from './construction';
@@ -1082,10 +1083,6 @@ async function main() {
     if(objects&&layerState.objects&&layerState.streets&&camera.position.y-gCam<110)streamObjects?.(camera.position.x,-camera.position.z);
     objects?.update(camera.position, layerState.objects && layerState.streets, camera.position.y - gCam);
     objects?.tick(dt);
-    if (traffic) {
-      traffic.player = mode === 'walk' ? { x: camera.position.x, y: -camera.position.z } : isRide(mode) && ride.kind !== 'jet' ? { x: ride.x, y: ride.y, car: ride.kind === 'drive' } : null;
-      traffic.update(dt, tfx, tfy, layerState.streets && (isStreet(mode) || dist < 2600));
-    }
     atmosphere.update(dt, gCam, !!terrain);
     const real = buildings?.realistic ?? (colour === 'real');
     // close realistic views show the track itself; the green route band is for the wider map
@@ -1116,7 +1113,12 @@ async function main() {
       const service=journeys.service();
       if(service&&fleet.visible)fleet.userData.schedule(service,dow,minutes,dt,journeys.riding()?camera.position:null,journeys.seconds(),live);
     }
-    if (traffic) traffic.trains = fleet?.visible ? fleet.userData.trains : [];
+    if (traffic) {
+      traffic.trains = fleet?.visible ? fleet.userData.trains : [];
+      traffic.buses = fleet?.visible ? fleet.userData.buses : [];
+      traffic.player = mode === 'walk' ? { x: camera.position.x, y: -camera.position.z } : isRide(mode) && ride.kind !== 'jet' ? { x: ride.x, y: ride.y, car: ride.kind === 'drive' } : null;
+      traffic.update(dt, tfx, tfy, layerState.streets && (isStreet(mode) || dist < 2600));
+    }
     trees?.updateLod(camera.position,isStreet(mode) && mode!=='jet');
     buildings?.updateLod(camera.position);
     camera.updateMatrixWorld();
@@ -1265,6 +1267,7 @@ async function main() {
     pickAt: pick,
     stats: () => ({ fps, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles }),
     trains: () => (fleet?.userData.trains ?? []) as TrainBox[],
+    buses: () => (fleet?.userData.buses ?? []) as BusBox[],
     transitStatus: () => liveTransit.status(),
     liveVehicles: () => liveTransit.vehicles(),
     pollLive: () => liveTransit.poll(),
@@ -1289,6 +1292,7 @@ async function main() {
     advance(23);
     if (!roadNet) { roadNet = new RoadNet(world.roads); await fitWidths(roadNet); }
     spaces ??= parkingSpaces(world.parking, roadNet);
+    journeys.matchBuses(roadNet);
     await nextFrame();
     if (roadSketch) {
       streets = await buildStreets(world.roads, ground, roadNet, world.transit.rails);
@@ -1309,7 +1313,7 @@ async function main() {
     await nextFrame();
     if (!transit) {
       transit = buildTransitLines(world, ground, streets.roadTop);
-      fleet = transitVehicles(world.transit, ground, world.roads);
+      fleet = transitVehicles(ground);
       transit.add(fleet);
       scene.add(transit);
     }
@@ -1397,6 +1401,10 @@ async function main() {
       (!!fleet?.visible && (fleet.userData.trains as TrainBox[]).some(t => {
         const dx = x - t.x, dy = y - t.y;
         return Math.abs(dy * t.hx - dx * t.hy) < 1.15 + r * .4 && Math.abs(dx * t.hx + dy * t.hy) < 11.3 + r * .5;
+      })) ||
+      (!!fleet?.visible && (fleet.userData.buses as BusBox[]).some(b => {
+        const dx = x - b.x, dy = y - b.y;
+        return Math.abs(dy * b.hx - dx * b.hy) < BUS_HALF_WIDTH + r * .4 && Math.abs(dx * b.hx + dy * b.hy) < b.half + r * .5;
       }));
     ride.onKindChange = (k) => { if (mode !== k && isRide(mode)) { mode = k; syncModeUi(); } };
 

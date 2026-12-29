@@ -7,6 +7,8 @@
 // the direction of traffic). RoadNet.nearest() reports `side` with the same sign.
 import type { Road, BikeSideKind } from './data';
 
+export const PARKING_WIDTH = 2.2;
+
 export interface BikeLane {
   side: 1 | -1; // +1 left of the stored direction, -1 right
   kind: BikeSideKind;
@@ -34,7 +36,7 @@ export function bikeLanes(r: Road): BikeLane[] {
     if (!kind) return;
     const w = kind === 'shared' ? 1.5 : laneWidth(kind);
     const inset = kind === 'shared' ? 0.95 - w / 2 : 0.2; // sharrows sit about 1 m off the curb
-    const parking = (side === 1 ? r.parkLeft : r.parkRight) ? 2.2 : 0;
+    const parking = (side === 1 ? r.parkLeft : r.parkRight) ? PARKING_WIDTH : 0;
     const centre = side * Math.max(w / 2, r.w / 2 - w / 2 - inset - parking);
     out.push({ side, kind, dir: dir ?? (side === -1 ? 1 : r.oneway ? 1 : -1), centre, half: w / 2 });
   };

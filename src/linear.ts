@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import type { Road, World } from './data';
 import { nextFrame, pairs } from './data';
 import { ENV, GLSL_COMMON, surfaceWear } from './env';
-import { bikeLanes } from './bikelane';
+import { bikeLanes, hasYellow, laneBounds, markingRanges, travelLanes, YELLOW_OFFSET, YELLOW_WIDTH, CENTERLINE_GAP, type Range } from './vehicleLanes';
 import { riderSurface } from './rider/surface';
 
 type Ground = (x: number, y: number) => number;
@@ -28,18 +28,34 @@ export class RibbonBuilder {
   real: number[] = [];
   ruv: number[] = [];
   rinfo: number[] = [];
+  laneInfo: number[] = [];
   faceOwner: number[] = [];
   constructor(private ground: Ground) {}
 
   /**
-   * real: colour in the realistic look; info: [surface code, half width, flags, lanes]
+   * real: colour in the realistic look; info: [surface code, half width, flags, detail, left limit, right limit, forward lanes, reverse lanes]
    * surface codes: 0 road, 1 sidewalk, 2 crossing, 3 path, 4 cycleway, 5 on-street bike lane, 6 steps, 7 rail,
    * 8 curb face, 9 gutter, 10 tactile warning pad, 11 storefront paving, 12 asphalt shoulder
-   * flags: 1 two-way arterial (centre line), 2 one-way multi-lane (lane dashes), 4 edge lines
+   * flags: 1 two-way arterial (centre line), 2 one-way, 4 edge lines
    */
-  add(flat: number[], width: number, lift: number, color: THREE.Color, owner: number, offset = 0, fixedY?: (x: number, y: number) => number, real?: THREE.Color, info?: number[], step = 8) {
+  add(flat: number[], width: number, lift: number, color: THREE.Color, owner: number, offset = 0, fixedY?: (x: number, y: number) => number, real?: THREE.Color, info?: number[], step = 8, ranges?: Range[], omitGaps = false) {
     let pts = pairs(flat);
     if (pts.length < 2) return;
+    // Insert cut points before tessellation so paint ends exactly at the
+    // approach boundary while the pavement remains a continuous ribbon.
+    if (ranges) {
+      const cuts = ranges.flat(), split = [pts[0]];
+      let d = 0;
+      for (let i=1; i<pts.length; i++) {
+        const [x,y] = pts[i-1], [a,b] = pts[i], len = Math.hypot(a-x,b-y);
+        for (const at of cuts) if (at>d+1e-6 && at<d+len-1e-6) {
+          split.push([x+(a-x)*(at-d)/len,y+(b-y)*(at-d)/len]);
+        }
+        split.push(pts[i]);
+        d += len;
+      }
+      pts = split;
+    }
     pts = densify(pts, step);
     const n = pts.length;
     const half = width / 2;
@@ -55,6 +71,12 @@ export class RibbonBuilder {
       if (i > 0 && i < n - 1) {
         const d1x = p[0] - a[0], d1y = p[1] - a[1], l1 = Math.hypot(d1x, d1y) || 1;
         const n1x = -d1y / l1, n1y = d1x / l1;
+        if (ranges) {
+          const l2 = Math.hypot(b[0]-p[0], b[1]-p[1]) || 1;
+          nx = n1x - (b[1]-p[1])/l2; ny = n1y + (b[0]-p[0])/l2;
+          const norm = Math.hypot(nx,ny) || 1;
+          nx /= norm; ny /= norm;
+        }
         const dot = nx * n1x + ny * n1y;
         const scale = 1 / Math.max(0.5, dot);
         nx *= scale; ny *= scale;
@@ -70,11 +92,14 @@ export class RibbonBuilder {
     let along = 0;
     for (let i = 0; i < n - 1; i++) {
       const seg = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+      const marked = !ranges || ranges.some(([a,b]) => along+seg/2 >= a && along+seg/2 <= b);
+      if (!marked && omitGaps) { along += seg; continue; }
       const quad = [L[i], R[i], R[i + 1], L[i], R[i + 1], L[i + 1]];
       const uvq = [[along, half], [along, -half], [along + seg, -half], [along, half], [along + seg, -half], [along + seg, half]];
       quad.forEach((v, q) => {
         this.pos.push(v[0], v[1], v[2]); this.col.push(color.r, color.g, color.b); this.real.push(rc.r, rc.g, rc.b);
-        this.ruv.push(uvq[q][0], uvq[q][1]); this.rinfo.push(inf[0], inf[1], inf[2], inf[3]);
+        this.ruv.push(uvq[q][0], uvq[q][1]); this.rinfo.push(inf[0], inf[1], marked ? inf[2] : 0, inf[3]);
+        this.laneInfo.push(inf[4] ?? half, inf[5] ?? half, marked ? inf[6] ?? 0 : 0, marked ? inf[7] ?? 0 : 0);
       });
       // Close the exposed 10 cm edge of raised sidewalks. Retain picking ownership.
       if(inf[0]===1) for(const side of [L,R]){
@@ -84,7 +109,7 @@ export class RibbonBuilder {
           this.pos.push(v[0],v[1]-(j>=2 ? .10 : 0),v[2]);
           this.col.push(color.r,color.g,color.b); this.real.push(rc.r*.54,rc.g*.54,rc.b*.54);
           this.ruv.push(along+(end?seg:0),sign*(half-(j>=2 ? .10 : 0)));
-          this.rinfo.push(8,half,0,0);
+          this.rinfo.push(8,half,0,0); this.laneInfo.push(0,0,0,0);
         }
         this.faceOwner.push(owner,owner);
       }
@@ -100,6 +125,7 @@ export class RibbonBuilder {
     const real = new THREE.Float32BufferAttribute(this.real, 3);
     g.setAttribute('color', thematic);
     g.setAttribute('aRUv', new THREE.Float32BufferAttribute(this.ruv, 2));
+    g.setAttribute('aLane', new THREE.Float32BufferAttribute(this.laneInfo, 4));
     g.setAttribute('aRInfo', new THREE.Float32BufferAttribute(this.rinfo, 4));
     g.userData.colours = { thematic, real };
     g.computeVertexNormals();
@@ -178,16 +204,16 @@ export function roadMaterial(offsetUnits: number, bike = false) {
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, { uAsphalt:{value:scan},uWear:{value:surfaceWear()}, uWet: ENV.uWet, uSnow: ENV.uSnow, uNight: ENV.uNight });
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 aRUv; attribute vec4 aRInfo; varying vec2 vRUv; varying vec4 vRInfo; varying vec3 vRW;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRUv = aRUv; vRInfo = aRInfo; vRW = (modelMatrix * vec4(position, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nattribute vec2 aRUv; attribute vec4 aRInfo; attribute vec4 aLane; varying vec4 vLane; varying vec2 vRUv; varying vec4 vRInfo; varying vec3 vRW;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRUv = aRUv; vRInfo = aRInfo; vLane = aLane; vRW = (modelMatrix * vec4(position, 1.0)).xyz;');
     paintDepth(sh, bike);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform sampler2D uAsphalt; uniform sampler2D uWear; uniform float uWet; uniform float uSnow; uniform float uNight; varying vec2 vRUv; varying vec4 vRInfo; varying vec3 vRW;
+varying vec4 vLane; uniform sampler2D uAsphalt; uniform sampler2D uWear; uniform float uWet; uniform float uSnow; uniform float uNight; varying vec2 vRUv; varying vec4 vRInfo; varying vec3 vRW;
 ${GLSL_COMMON}
 float obLine(float x, float c, float w, float pix) { return 1.0 - smoothstep(w * 0.5, w * 0.5 + min(pix,.16), abs(x - c)); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
-float code = floor(vRInfo.x+.5); float hw = vRInfo.y; float flg = floor(vRInfo.z+.5); float lanes = vRInfo.w;
+float code = floor(vRInfo.x+.5); float hw = vRInfo.y; float flg = floor(vRInfo.z+.5);
 vec2 ruv = vRUv; float pix = max(fwidth(ruv.x), fwidth(ruv.y));
 float kd = 1.-smoothstep(.04,.65,pix);
 float pixelWidth = max(length(dFdx(vRW)),length(dFdy(vRW)));
@@ -244,11 +270,25 @@ if (code < 0.5) {
     sc=vec3(.031,.028,.025)*(.4+1.7*ribs+grit);
     heightField+=ribs*.45;
   }
-  if (mod(flg, 2.0) >= 1.0) { paint = max(obLine(ruv.y, 0.14, 0.1, pix), obLine(ruv.y, -0.14, 0.1, pix)); paintCol = vec3(0.85, 0.68, 0.2); }
-  if (mod(floor(flg / 4.0), 2.0) >= 1.0) paint = max(paint, max(obLine(ruv.y, hw - 0.35, 0.12, pix), obLine(ruv.y, -hw + 0.35, 0.12, pix)));
-  if (mod(floor(flg / 2.0), 2.0) >= 1.0 && lanes > 1.5) {
-    for (float i = 1.0; i < 6.0; i++) { if (i >= lanes) break; float c = -hw + i * 2.0 * hw / lanes; paint = max(paint, obLine(ruv.y, c, 0.12, pix) * step(fract(ruv.x / 12.0), 0.3)); }
+  if (mod(flg, 2.0) >= 1.0) {
+    paint = obLine(abs(ruv.y), ${YELLOW_OFFSET}, ${YELLOW_WIDTH}, pix);
+    paintCol = vec3(0.85, 0.68, 0.2);
   }
+  bool oneWay = mod(floor(flg / 2.0), 2.0) >= 1.0;
+  bool left = ruv.y > 0.0 && !oneWay;
+  float lanes = left ? vLane.w : vLane.z;
+  float outer = left ? vLane.x : vLane.y;
+  float inner = oneWay ? vLane.x : -${CENTERLINE_GAP};
+  float lateral = left ? -ruv.y : ruv.y;
+  float white = 0.;
+  if (mod(floor(flg / 4.0), 2.0) >= 1.0)
+    white = max(obLine(ruv.y, vLane.x - .15, .12, pix), obLine(ruv.y, -vLane.y + .15, .12, pix));
+  if (lanes > 1.5) {
+    float spacing = (inner + outer) / lanes;
+    float i = clamp(floor((lateral+outer)/spacing+.5),1.,lanes-1.);
+    white = max(white, obLine(lateral, -outer + i*spacing, .12, pix)*step(fract(ruv.x / 12.), .3));
+  }
+  if (white > paint) { paint = white; paintCol = vec3(.92); }
   sc=mix(junction,sc,approach);
   paint*=approach;
   iron*=approach;
@@ -394,6 +434,7 @@ const PADS = { x: 1571, y: 1972, r: 230 };
 export interface StreetLayers { streets: THREE.Mesh; bike: THREE.Mesh; roadTop: Top; setRealistic: (on: boolean) => void }
 
 export async function buildStreets(roads: Road[], ground: Ground, net: RoadNet, rails: World['transit']['rails']): Promise<StreetLayers> {
+  const ranges = markingRanges(net);
   const sb = new RibbonBuilder(ground);
   const bb = new RibbonBuilder(ground);
   const c = new THREE.Color(), rc = new THREE.Color();
@@ -406,6 +447,32 @@ export async function buildStreets(roads: Road[], ground: Ground, net: RoadNet, 
   for (const t of rails) if (t.kind === 'light_rail' && !t.tunnel) tracks.add(t.c, 2.65, .33 + (t.bridge ? .6 : 0), c, 0);
   const trackTop = topOf(tracks.pos, 0, tracks.pos.length);
   let roadTop: Top = () => -Infinity, walkTop: Top = roadTop;
+  // Close triangular cracks at changes of way direction. Only join existing
+  // end corners of continuing roads, without extending the curb outwards.
+  type End = { hx:number; hy:number; left:number[]; right:number[] };
+  const ends = new Map<string,End[]>();
+  function bevel(r:Road, i:number, lift:number) {
+    for (const end of [false,true]) {
+      const j = end ? r.c.length-2 : 0, k = j+(end ? -2 : 2);
+      const x=r.c[j], y=r.c[j+1], len=Math.hypot(r.c[k]-x,r.c[k+1]-y);
+      if (!len) continue;
+      const hx=(r.c[k]-x)/len, hy=(r.c[k+1]-y)/len;
+      const key = [x,y,r.layer ?? 0].join(',');
+      const left=[x-hy*r.w/2,y+hx*r.w/2], right=[x+hy*r.w/2,y-hx*r.w/2];
+      const list = ends.get(key) ?? [];
+      for (const t of list) {
+        if (hx*t.hx+hy*t.hy > -.45) continue;
+        const [p,q] = hx*t.hy > hy*t.hx ? [t.left,right] : [left,t.right];
+        for (const [a,b] of [[x,y],p,q]) {
+          sb.pos.push(a,ground(a,b)+lift,-b);
+          sb.col.push(c.r,c.g,c.b); sb.real.push(rc.r,rc.g,rc.b);
+          sb.ruv.push(a-x,b-y); sb.rinfo.push(0,r.w/2,0,0); sb.laneInfo.push(0,0,0,0);
+        }
+        sb.faceOwner.push(i);
+      }
+      list.push({hx,hy,left,right}); ends.set(key,list);
+    }
+  }
   let paved = 0, stage = 0;
   const laid = (lift: number, over: number): Ground => (x, y) => Math.max(roadTop(x, y), trackTop(x, y), ground(x, y) + lift) + over;
   for (const i of idx) {
@@ -435,8 +502,13 @@ export async function buildStreets(roads: Road[], ground: Ground, net: RoadNet, 
     else key = r.kind;
     const lift = r.kind === 'road' ? 0.3 : 0.4;
     const major = ['trunk', 'primary', 'secondary', 'tertiary', 'trunk_link', 'primary_link', 'secondary_link'].includes(r.hw);
-    const flags = r.kind === 'road' ? (!r.oneway && (major || (r.lanes ?? 0) >= 2 && r.hw !== 'residential') ? 1 : 0) | (r.oneway && (r.lanes ?? 1) >= 2 ? 2 : 0) | (major ? 4 : 0) : 0;
-    sb.add(r.c, r.w, lift + bridgeLift, c.set(ROAD_COLOURS[key] || ROAD_COLOURS.minor), i, 0, undefined, rc.set(REAL_COLOURS[key] || REAL_COLOURS.minor), [SURFACE[key] ?? 0, r.w / 2, flags, r.lanes ?? (r.oneway ? 1 : 2)]);
+    const flags = r.kind === 'road' ? (hasYellow(r) ? 1 : 0) | (r.oneway ? 2 : 0) | (major ? 4 : 0) : 0;
+    const {left,right} = laneBounds(r);
+    sb.add(r.c, r.w, lift + bridgeLift, c.set(ROAD_COLOURS[key] || ROAD_COLOURS.minor), i, 0, undefined,
+      rc.set(REAL_COLOURS[key] || REAL_COLOURS.minor),
+      [SURFACE[key] ?? 0, r.w / 2, flags, 0, left, right, travelLanes(r,1).length, travelLanes(r,-1).length],
+      8, r.kind === 'road' ? ranges[i] : undefined);
+    if (r.kind === 'road') bevel(r,i,lift+bridgeLift);
     // Bridge the orthophoto gap only on the road-facing side of parallel
     // sidewalks. Recess the infill below lane paint and the sidewalk lip.
     if(r.kind==='sidewalk') {
@@ -471,7 +543,7 @@ export async function buildStreets(roads: Road[], ground: Ground, net: RoadNet, 
         sb.col.push(walk.r,walk.g,walk.b);
         sb.real.push(.30,.28,.25);
         sb.ruv.push(x*.93+y*.37,Math.hypot(x-wall[j][0],y-wall[j][1]));
-        sb.rinfo.push(11,6,0,0);
+        sb.rinfo.push(11,6,0,0); sb.laneInfo.push(0,0,0,0);
       }
       sb.faceOwner.push(corner,corner);
     }
@@ -486,9 +558,9 @@ export async function buildStreets(roads: Road[], ground: Ground, net: RoadNet, 
     const on = laid(.3 + (r.bridge ? .6 : 0), .008);
     for (const l of bikeLanes(r)) {
       if (performance.now() - start > 12) { await nextFrame(); start = performance.now(); }
-      if (l.kind === 'shared') bb.add(r.c, l.half * 2, 0, c.set(ROAD_COLOURS.bikelane), i, l.centre, on, rc.set(REAL_COLOURS.minor), [0, l.half, 0, 0], 2);
+      if (l.kind === 'shared') bb.add(r.c, l.half * 2, 0, c.set(ROAD_COLOURS.bikelane), i, l.centre, on, rc.set(REAL_COLOURS.minor), [0, l.half, 0, 0], 2, ranges[i], true);
       // In the realistic look an on-street bike lane is asphalt with white edge lines (green paint only marks separated cycleways)
-      else bb.add(r.c, l.half * 2, 0, c.set(ROAD_COLOURS.bikelane), i, l.centre, on, rc.set(l.kind === 'track' ? REAL_COLOURS.cycleway : REAL_COLOURS.bikelane), [5, l.half, 0, 0], 2);
+      else bb.add(r.c, l.half * 2, 0, c.set(ROAD_COLOURS.bikelane), i, l.centre, on, rc.set(l.kind === 'track' ? REAL_COLOURS.cycleway : REAL_COLOURS.bikelane), [5, l.half, 0, 0], 2, ranges[i], true);
     }
   }
   await nextFrame();

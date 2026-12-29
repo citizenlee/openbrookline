@@ -511,7 +511,10 @@ for (const e of hw.elements) {
   const pts = simplify(geom.map((p) => project(p.lon, p.lat)), 0.3);
   roads.push({
     id: `osm-way-${e.id}`, kind, hw: t.highway, name: t.name, ref: t.ref,
-    w: r1(width), wSrc: widthSource, osmWidthSuspect, lanes, oneway, maxspeed: t.maxspeed, surface: t.surface,
+    w: r1(width), wSrc: widthSource, osmWidthSuspect, lanes, oneway,
+    lanesForward: parseInt(t[t.oneway === '-1' ? 'lanes:backward' : 'lanes:forward']) || undefined,
+    lanesBackward: parseInt(t[t.oneway === '-1' ? 'lanes:forward' : 'lanes:backward']) || undefined,
+    maxspeed: t.maxspeed, surface: t.surface,
     bike: bike.length ? [...new Set(bike)].join(', ') : undefined, bikeKind: kind === 'road' ? bikeKind : undefined, bikeContra,
     bikeL: kind === 'road' ? sL : undefined, bikeR: kind === 'road' ? sR : undefined, bikeLDir: kind === 'road' && sL ? dL : undefined, bikeRDir: kind === 'road' && sR ? dR : undefined,
     bridge: t.bridge === 'yes' || undefined, tunnel: t.tunnel === 'yes' || undefined, layer: t.layer ? parseInt(t.layer) : undefined,

@@ -5,6 +5,9 @@ import { cutsBox, type Footprints } from './footprints';
 import { RibbonBuilder } from './linear';
 import type { RoadNet } from './roadnet';
 import { carContact, contactPlane } from './contact';
+import { sample, parkingSpaces } from './parkingPlan';
+
+export { parkingSpaces };
 
 // Octagonal sections soften the shoulders and taper the nose and tail.
 // Dimensions stay inside the 4.48 × 1.82 m parking collision envelope.
@@ -54,16 +57,6 @@ class Nearby<T extends Point> {
   }
 }
 
-function sample(c: number[], step: number, start: number, visit: (x: number, y: number, hx: number, hy: number) => void) {
-  let d = start;
-  for (let i = 2; i < c.length; i += 2) {
-    const dx = c[i]-c[i-2], dy = c[i+1]-c[i-1], len = Math.hypot(dx,dy);
-    if (!len) continue;
-    for (; d < len; d += step) visit(c[i-2]+dx*d/len, c[i-1]+dy*d/len, dx/len, dy/len);
-    d -= len;
-  }
-}
-
 function inside(ring: [number, number][], x: number, y: number) {
   let yes = false;
   for (let i = 0, j = ring.length-1; i < ring.length; j = i++) {
@@ -71,46 +64,6 @@ function inside(ring: [number, number][], x: number, y: number) {
     if ((b > y) !== (d > y) && x < a + (c-a)*(y-b)/(d-b)) yes = !yes;
   }
   return yes;
-}
-
-// Allocate curb space before lane paint, lane assist and traffic use the road widths.
-export function parkingSpaces(zones: Parking[], net: RoadNet) {
-  const spaces: (Pose & {curbX:number; curbY:number})[] = [];
-  for (const dataset of ['onstreet','osm','meters']) zones.forEach((z,index) => {
-    if (z.dataset !== dataset || !['permit','metered','time_limited','osm_lane'].includes(z.kind)) return;
-    function curb(x:number,y:number,ux:number,uy:number) {
-      const n = net.nearest(x,y,20,s => {
-        const r = net.roads[s.ri];
-        return s.drive && !r.bridge && !r.tunnel && r.hw !== 'service' && s.halfW >= 3.3 &&
-          (!z.road || z.road === r.id) && (!ux && !uy || Math.abs(s.hx*ux+s.hy*uy) > .75);
-      }, (s,_,d) => Math.abs(d-s.halfW) < 5);
-      if (!n) return;
-      const {hx,hy,halfW} = n.seg;
-      const side = z.side ?? Math.sign(n.side);
-      if (!side) return;
-      // On Beacon the mapped walk sometimes sits beyond the nominal
-      // carriageway. Park along that curb where the shoulder is continuous.
-      let margin = halfW - 1.2;
-      if (net.roads[n.seg.ri].name==='Beacon Street' && Math.hypot(x-1550,y-1980)<180) {
-        const walk=net.nearest(n.px,n.py,halfW+4,s=>net.roads[s.ri].kind==='sidewalk' &&
-          Math.abs(s.hx*hx+s.hy*hy)>.996,
-          (s,lateral)=>lateral*side*(s.hx*hx+s.hy*hy)<0);
-        if(walk && walk.t>.02 && walk.t<.98)
-          margin=Math.max(margin,Math.min(halfW+1.1,walk.dist-walk.seg.halfW-1.32));
-      }
-      const off = side * margin;
-      const px = n.px - hy*off, py = n.py + hx*off;
-      if (Math.hypot(px-x,py-y) > 6) return;
-      const road = net.roads[n.seg.ri];
-      if (side > 0) road.parkLeft = true;
-      else road.parkRight = true;
-      const direction=side>0 && !road.oneway ? -1 : 1;
-      spaces.push({x:px,y:py,hx:hx*direction,hy:hy*direction,index, curbX:x, curbY:y});
-    }
-    if (dataset === 'meters') curb(z.c[0],z.c[1],0,0);
-    else sample(z.c,6.3,3.15,curb);
-  });
-  return spaces;
 }
 
 export function buildParking(zones: Parking[], net: RoadNet, fp: Footprints, ground: (x:number,y:number)=>number, spaces: ReturnType<typeof parkingSpaces>, roadTop: (x:number,y:number)=>number) {

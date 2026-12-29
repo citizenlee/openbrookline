@@ -4,7 +4,7 @@ import { position, times, dwellOf, type Service } from './timetable';
 // bake time) scaled by ESTIMATED hour-of-day, day-of-week and month profiles.
 // It is a picture of typical volume, not a traffic model.
 import * as THREE from 'three';
-import type { Road, TrafficData, TransitData } from './data';
+import type { Road, TrafficData } from './data';
 import type { RoadNet } from './roadnet';
 import { ENV } from './env';
 import { carLamps, carShapes } from './ride';
@@ -12,16 +12,13 @@ import { carContact, contactPlane } from './contact';
 import { trolleys, type TrainBox } from './trolley';
 import { buses } from './bus';
 import type { LiveVehicle } from './liveTransit';
+import { carPose, laneCenters, overlapsBus, busGap, type BusBox } from './vehicleLanes';
 
 type Ground = (x: number, y: number) => number;
 const SPEED: Record<string, number> = { motorway: 24, trunk: 18, trunk_link: 12, primary: 11, primary_link: 9, secondary: 11, secondary_link: 9, tertiary: 10, tertiary_link: 8, residential: 8.5, unclassified: 8.5, living_street: 5, service: 4.5 };
 const COLOURS = ['#e9e9e6', '#1c1d1f', '#8d9196', '#5a5e63', '#7a1f1f', '#203a5c', '#c2c4c4', '#3b4a3c', '#a8a196', '#2b2b2e', '#bcbfc3', '#55402f'];
 export const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-
-function laneCount(road: Road) {
-  return Math.max(1, road.oneway ? road.lanes ?? 1 : Math.floor((road.lanes ?? 2) / 2));
-}
 
 interface Agent { e: number; d: number; v: number; lane: number; col: number; alive: boolean; x?: number; y?: number; hx?: number; hy?: number }
 
@@ -59,8 +56,10 @@ export class TrafficSim {
   lightsOn = false;
   /** train boxes from the rail fleet, for yielding and overlap fallback */
   trains: TrainBox[] = [];
+  /** bus boxes from the transit fleet, for yielding and overlap fallback */
+  buses: BusBox[] = [];
 
-  constructor(private net: RoadNet, private roads: Road[], private data: TrafficData | null, private ground: Ground, scene: THREE.Scene) {
+  constructor(private net: RoadNet, private roads: Road[], private data: TrafficData | null, private ground: Ground, scene: THREE.Scene, private random = Math.random) {
     const E = net.edges.length;
     this.edgeVol = new Float32Array(E);
     this.edgeSpeed = new Float32Array(E);
@@ -212,19 +211,23 @@ export class TrafficSim {
   private spawn(): boolean {
     const tot = this.candW[this.candW.length - 1];
     if (!tot) return false;
-    const r = Math.random() * tot;
+    const r = this.random() * tot;
     const pl = this.player;
     let lo = 0, hi = this.candW.length - 1;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (this.candW[mid] < r) lo = mid + 1; else hi = mid; }
     const e = this.candidates[lo];
     const s = this.net.segs[this.net.edges[e].seg];
-    const d = Math.random() * s.len;
+    const d = this.random() * s.len;
     if (pl) { const [sx, sy] = this.net.edgePoint(e, d); if (Math.hypot(sx - pl.x, sy - pl.y) < 30) return false; }
     // keep spacing
     for (const a of this.agents) if (a.alive && a.e === e && Math.abs(a.d - d) < 8) return false;
     const road = this.roads[s.ri];
-    const lanes = laneCount(road);
-    this.agents.push({ e, d, v: this.edgeSpeed[e] * 0.8, lane: Math.floor(Math.random() * lanes), col: Math.floor(Math.random() * COLOURS.length), alive: true });
+    const lanes = laneCenters(road, this.net.edges[e].fwd ? 1 : -1).length;
+    if (!lanes) return false;
+    const lane = Math.floor(this.random() * lanes);
+    const pose = carPose(this.net,e,d,lane);
+    if (!pose || this.buses.some(b => overlapsBus(pose,b) || busGap(pose,b) < 12)) return false;
+    this.agents.push({ e, d, v: this.edgeSpeed[e] * 0.8, lane, col: Math.floor(this.random() * COLOURS.length), alive: true });
     return true;
   }
 
@@ -312,15 +315,21 @@ export class TrafficSim {
             if (uc > -t.half - 2 && uc < t.half + 2 + 3 * Math.max(0, t.speed)) gap = Math.min(gap, tt + 6);
           }
         }
+        if (this.buses.length) {
+          const pose = carPose(this.net,a.e,a.d,a.lane);
+          if (pose) for (const b of this.buses) gap = Math.min(gap,busGap(pose,b));
+        }
         const vT = this.edgeSpeed[e] * (gap < 7 ? 0 : gap < 25 ? (gap - 7) / 18 : 1);
         a.v += THREE.MathUtils.clamp(vT - a.v, -6 * dt, 2.5 * dt);
         a.d += Math.max(0, a.v) * dt;
         while (a.alive && a.d >= this.net.segs[this.net.edges[a.e].seg].len) {
           a.d -= this.net.segs[this.net.edges[a.e].seg].len;
-          const ne = this.net.nextEdge(a.e, Math.random(), (o) => 0.2 + Math.sqrt(this.edgeVol[o] / 1000));
+          const ne = this.net.nextEdge(a.e, this.random(), (o) => 0.2 + Math.sqrt(this.edgeVol[o] / 1000));
           if (ne < 0) { a.alive = false; break; }
           a.e = ne;
-          const newLanes = laneCount(this.roads[this.net.segs[this.net.edges[ne].seg].ri]);
+          const newRoad = this.roads[this.net.segs[this.net.edges[ne].seg].ri];
+          const newLanes = laneCenters(newRoad, this.net.edges[ne].fwd ? 1 : -1).length;
+          if (!newLanes) { a.alive = false; break; }
           a.lane = Math.min(a.lane, newLanes - 1);
         }
       }
@@ -335,18 +344,9 @@ export class TrafficSim {
     let n = 0;
     for (const a of this.agents) {
       if (!a.alive || n >= 1200) continue;
-      const [px, py, hx, hy] = this.net.edgePoint(a.e, a.d);
-      const s = this.net.segs[this.net.edges[a.e].seg];
-      const road = this.roads[s.ri];
-      const lanes = laneCount(road);
-      const curb = road.parkLeft || road.parkRight ? 2.2 : 0;
-      const usableHalf = Math.max(1.6, s.halfW - curb - (road.bike ? 1.5 : 0.8));
-      const laneW = Math.min(3.2, (road.oneway ? 2 : 1) * usableHalf / lanes);
-      const centre = road.oneway ? (lanes - 1) / 2 : -0.5;
-      const limit = Math.max(0.4, usableHalf - 1.15);
-      const off = THREE.MathUtils.clamp((a.lane - centre) * laneW, -limit, limit);
-      // right of travel = (hy, -hx)
-      const x = px + hy * off, y = py - hx * off;
+      const pose = carPose(this.net,a.e,a.d,a.lane);
+      if (!pose || this.buses.some(b=>overlapsBus(pose,b))) { a.alive = false; continue; }
+      const {x,y,hx,hy} = pose;
       if(Math.abs(x-cx)<125 && Math.abs(y-cy)<125){
         if(nearby.some(b=>{
           const dx=x-b.x!,dy=y-b.y!;
@@ -408,13 +408,14 @@ export class TrafficSim {
 // the right side of the road; Green Line C/D trolleys are animated from the
 // same timetable (see trolley.ts and bus.ts). Live MBTA positions are passed
 // into group.userData.schedule and replace the scheduled vehicles.
-export function transitVehicles(data:TransitData, ground:Ground, roads:Road[]=[]) {
+export function transitVehicles(ground:Ground) {
   const group=new THREE.Group();
-  const bus=buses(ground,roads);
+  const bus=buses(ground);
   group.add(bus.group);
   const rail=trolleys(ground);
   group.add(rail.group);
   group.userData.trains=rail.boxes;
+  group.userData.buses=bus.boxes;
 
   let elapsed=0,last=-1;
   group.userData.schedule=(data:Service,day:number,minute:number,dt:number,eye:THREE.Vector3|null,tripTime?:number,live?:LiveVehicle[]|null)=>{
@@ -427,8 +428,7 @@ export function transitVehicles(data:TransitData, ground:Ground, roads:Road[]=[]
         const r=data.routes[v.routeIndex];
         if(!r)continue;
         if(r.line==='66'){
-          if(eye&&Math.hypot(eye.x-v.x,eye.z+v.y)<20)continue;
-          bus.placeAt(r,v.d,v.row,false);
+          bus.placeAt(r,v.d,v.row,!!eye&&Math.hypot(eye.x-v.x,eye.z+v.y)<20,v.speed);
         }else{
           if(eye&&Math.hypot(eye.x-v.x,eye.z+v.y)<1.5)continue;
           rail.placeLive(r,v.d,v.row,1,false,v.speed);
@@ -461,8 +461,7 @@ export function transitVehicles(data:TransitData, ground:Ground, roads:Road[]=[]
         if(run[0]>now+dwellOf(r))break;
         if(!(run[2]&(1<<day))||run[0]+times(r,run).at(-1)!<now)continue;
         const p=position(r,run,now);
-        if(eye&&Math.hypot(eye.x-p.x,eye.z+p.y)<20)continue;
-        bus.place(r,run,now,false);
+        bus.place(r,run,now,!!eye&&Math.hypot(eye.x-p.x,eye.z+p.y)<20);
       }
     }
     bus.end();

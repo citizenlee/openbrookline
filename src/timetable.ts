@@ -1,7 +1,8 @@
-export type Route={line:string;path:number[][];stops:string[];indices:number[];runs:number[][];profiles:number[][][]};
+import type { BusPath } from './busPath.ts';
+export type Route={busPath?:BusPath;line:string;path:number[][];stops:string[];indices:number[];runs:number[][];profiles:number[][][]};
 export type Service={week:string;routes:Route[]};
 const distances=new WeakMap<Route,number[]>();
-function chain(r:Route){
+export function chain(r:Route){
   let a=distances.get(r);
   if(!a){
     a=[0];
@@ -69,12 +70,19 @@ export function pointAt(r:Route,m:number):[number,number]{
   const u=(m-a[k-1])/Math.max(.001,a[k]-a[k-1]);
   return [p[k-1][0]+(p[k][0]-p[k-1][0])*u,p[k-1][1]+(p[k][1]-p[k-1][1])*u];
 }
+/** Rendered position, retaining the original timetable distance for GPS and dwell. */
+export function routePose(r:Route,d:number){
+  if(r.busPath){
+    const {x,y,hx,hy}=r.busPath.at(d);
+    return {x,y,heading:Math.atan2(hx,hy)};
+  }
+  const [ax,ay]=pointAt(r,d-5),[bx,by]=pointAt(r,d+5),[x,y]=pointAt(r,d);
+  return {x,y,heading:Math.atan2(bx-ax,by-ay)};
+}
 export function position(r:Route,run:number[],seconds:number){
   const {d,i,dwell,last}=progress(r,run,seconds);
-  const [ax,ay]=pointAt(r,d-5),[bx,by]=pointAt(r,d+5),[x,y]=pointAt(r,d);
-  const heading=Math.atan2(bx-ax,by-ay),offset=r.line==='66'?1.6:0;
   const dwellSec=dwellOf(r);
-  return {x:x+offset*Math.cos(heading),y:y-offset*Math.sin(heading),heading,i,dwell,last,
+  return {...routePose(r,d),i,dwell,last,
     door:Math.max(0,Math.min(1,dwell,dwellSec-dwell))};
 }
 

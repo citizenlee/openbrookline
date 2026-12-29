@@ -205,3 +205,15 @@ The local scene copy loads six illustrative Rocketbox poses and four street prop
 - Added articulated two-section trolleys with bellows joints, pantographs, destination signs and night lighting, plus an illustrative Route 66 bus model with the MBTA yellow stripe and amber signs.
 - Added live MBTA V3 vehicle positions for Green Line C and Route 66 when the viewer shows the current Eastern date and time, with a Now button that follows Eastern time; the baked schedule is the fallback when the feed is stale or the viewer is set to another date or time.
 - Added `scripts/check_trolleys.mjs` (track adherence, no overlaps, 12 s dwell, peak speed). Build, `npm run verify`, `check_street` and `check_trolleys` passed. `screenshots` could not run here because the Playwright Chromium binary is not installed; no browser check or physical phone test.
+
+## 2026-12-29 · Blender trolley asset
+
+- Added `scripts/build_trolley_glb.py` and the lean `public/models/blender/trolley.glb` asset: one articulated half-car `Section` and a `Joint` with ribbed bellows, centre bogie and diamond pantograph. The runtime keeps the procedural geometry as the immediate fallback, then atomically swaps in the GLB geometries and maps `_GLOW` to `aGlow`.
+- Added `scripts/check_trolley_glb.mjs` for GLB structure, triangle budgets, bounds, attributes, external-URI checks and forbidden-string checks. The asset stays within the lean size and triangle budgets; build, `npm run verify`, `check_trolleys`, `check_street` and `check_trolley_glb` pass.
+- Refined the trolley asset and validation: front glazing, destination sign and lamps sit clear of the nose; upper lamps are raised 20 mm clear of the destination sign; the bellows has a continuous recessed core spanning ±0.86 m for sharp Green-D bends; roof end-cap winding and smooth normals are corrected; Blender 5.2.6 uses selective smooth shading and weighted normals without bevel inflation; and `_GLOW` is exported as float32 scalar for 4-byte alignment. Validation checks attribute counts and alignment, primitive modes, roof normals, front visibility and bellows coverage, while the runtime loader rejects out-of-range vertex indices.
+
+## 2026-12-29 · Route 66 and street lanes
+
+- Unified fitted lane widths, per-side parking, dedicated bike space, road markings and driving assistance. Scheduled and live buses, their onboard view and through traffic use the same directed curves.
+- Added `scripts/check_bus_lanes.mjs` to `npm run verify`. It samples both Route 66 directions every 0.25 m, plus vertices, stops, edge transitions and regression points. It checks the full bus footprint, street mesh attributes, synthetic live reports, scheduled dwell and a deterministic traffic replay.
+- Both directions passed 19,101 samples with no lane violations, jumps, wrong-way matches or bus–car overlaps. The smallest sampled separations from double-yellow paint or reserved space were 0.0497 m northbound and 0.0177 m southbound. These are illustrative geometry checks, not surveyed clearances.

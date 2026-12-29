@@ -4,6 +4,7 @@ import { progress, pointAt, trainOverlap, type Route } from './timetable';
 import { ENV } from './env';
 import { carContact, contactPlane } from './contact';
 import { mergeGeos } from './ride';
+import { loadTrolleyModel } from './trolleyModel';
 
 // Illustrative MBTA Green Line C/D trolleys: one articulated two-section car per
 // train, placed from the baked timetable. Geometry, livery, 2.30 m width and
@@ -90,7 +91,7 @@ function sectionGeo() {
     box(2.05, .18, 9.95, 0, 2.96, 5.425, ROOF), // roof y 2.87–3.05
     box(1.45, .26, 3.2, 0, 3.18, 6.2, EQUIP), // roof equipment y 3.05–3.31
     { g: noseGeo(), color: SILVER },
-    { g: new THREE.BoxGeometry(1.75, 1.0, .03).rotateX(-Math.atan(.15)).translate(0, 1.953, 11.045), color: WIND, glow: .35 },
+    { g: new THREE.BoxGeometry(1.75, 1.0, .03).rotateX(-Math.atan(.15)).translate(0, 1.953, 11.07), color: WIND, glow: .35 },
     box(1.92, .30, .04, 0, 1.27, 11.11, GREEN), // nose stripe
     box(2.10, .25, 9.7, 0, .245, 5.65, SKIRT), // skirt y .12–.37
     box(.30, .18, .20, 0, .50, 11.20, DARK), // coupler
@@ -155,18 +156,19 @@ function signTexture() {
 }
 
 function signGeo() {
+  const theta = -Math.atan(.5952);
   const parts = [
-    new THREE.PlaneGeometry(1.50, .24).rotateX(-Math.atan(.5952)).translate(0, 2.66, 10.84),
-    new THREE.PlaneGeometry(1.70, .22).rotateY(Math.PI / 2).translate(1.149, 2.68, 5.6),
-    new THREE.PlaneGeometry(1.70, .22).rotateY(-Math.PI / 2).translate(-1.149, 2.68, 5.6),
+    new THREE.PlaneGeometry(1.50, .24).rotateX(theta).translate(0, 2.66, 11.06),
+    new THREE.PlaneGeometry(1.70, .22).rotateY(Math.PI / 2).translate(1.158, 2.68, 5.6),
+    new THREE.PlaneGeometry(1.70, .22).rotateY(-Math.PI / 2).translate(-1.158, 2.68, 5.6),
   ];
   return mergeGeometries(parts);
 }
 
 function lampGeo() {
   const parts: THREE.BufferGeometry[] = [];
-  for (const x of [-.72, .72]) parts.push(new THREE.CircleGeometry(.15, 12).translate(x, .92, 11.13));
-  parts.push(new THREE.BoxGeometry(.5, .07, .03).rotateX(-Math.atan(.5952)).translate(0, 2.80, 10.755));
+  for (const x of [-.72, .72]) parts.push(new THREE.CircleGeometry(.15, 12).translate(x, .92, 11.20));
+  parts.push(new THREE.BoxGeometry(.5, .07, .03).rotateX(-Math.atan(.5952)).translate(0, 2.82, 11.02));
   return mergeGeos(parts);
 }
 
@@ -218,6 +220,16 @@ export function trolleys(ground: Ground) {
   contact.name = 'trolley-contact';
 
   group.add(sections, joint, lamps, signs, contact);
+
+  void loadTrolleyModel().then((model) => {
+    if (!model) return;
+    const oldSection = sections.geometry;
+    const oldJoint = joint.geometry;
+    sections.geometry = model.section;
+    joint.geometry = model.joint;
+    oldSection.dispose();
+    oldJoint.dispose();
+  });
 
   const UP = new THREE.Vector3(0, 1, 0);
   const zAxis = new THREE.Vector3(), xAxis = new THREE.Vector3(), yAxis = new THREE.Vector3();

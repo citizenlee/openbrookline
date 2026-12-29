@@ -1,3 +1,5 @@
+import { buildBusPath } from './busPath';
+import type { RoadNet } from './roadnet';
 import * as T from 'three';
 import { nextRun,position,times,type Service,type Route } from './timetable';
 import { formatTime } from './sun';
@@ -121,11 +123,18 @@ export function explore(scene:T.Scene,camera:T.PerspectiveCamera,ground:(x:numbe
     }
     note.textContent='Boarding jumps to the selected departure. Typical MBTA service for the week of '+data.week+', Brookline stops only. Simulated, no live predictions.';
   }
+  let streets: RoadNet | undefined;
+  function matchBuses(net: RoadNet | undefined) {
+    streets = net;
+    if (net && data) for (const r of data.routes) {
+      if (r.line === '66') r.busPath ??= buildBusPath(net,r);
+    }
+  }
   async function load(){
     try{
       const res=await fetch(import.meta.env.BASE_URL+'data/rides.json');
       if(!res.ok)throw Error();
-      data=await res.json();if(menu.open)departures();
+      data=await res.json();matchBuses(streets);if(menu.open)departures();
     }catch{note.textContent='Timetable unavailable. Reopen to retry.'}
   }
   void load();
@@ -194,5 +203,5 @@ export function explore(scene:T.Scene,camera:T.PerspectiveCamera,ground:(x:numbe
     }
     return true;
   }
-  return {tick,cancel,riding:()=>!!trip,seconds:()=>trip?.sec,service:()=>data};
+  return {tick,cancel,matchBuses,riding:()=>!!trip,seconds:()=>trip?.sec,service:()=>data};
 }
