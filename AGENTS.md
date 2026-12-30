@@ -55,3 +55,9 @@ Playwright's Chromium lives in `node_modules` (`PLAYWRIGHT_BROWSERS_PATH=0`).
 Use the commands above. For a production build, run `npm run build`, then `npm run preview` and open http://127.0.0.1:4173/.
 
 Projects and posts that inspired Open Brookline are listed in [SOURCES.md](SOURCES.md).
+
+## News Owl
+
+- Run `npm run news -- --report` to refresh and inspect publisher matches. Keep feed descriptions in memory only. Fix matching rules in `scripts/lib/news.mjs` and regenerate the snapshot and both catalogs together.
+- Keep `loadNews()` independent of town loading and publisher requests out of the viewer. Preserve the offline fallback and the street controls while reading.
+- `npm run verify` includes offline feed and flight checks. After building, run `node scripts/verify_owl.mjs` for browser and performance checks. Keep review captures local.

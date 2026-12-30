@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-30T16:26:34.207Z",
+  "generated": "2026-12-30T17:19:46.443Z",
   "project": "Open Brookline",
   "counts": {
     "objects": 4175,
@@ -414,6 +414,17 @@
       "estimated": "Hour-of-day, day-of-week and month profiles are ESTIMATED (typical urban pattern). Road-class defaults are ESTIMATED. Most MassDOT AADT values are themselves grown or modeled, not counted.",
       "gaps": "MassDOT hourly count data and seasonal factor PDFs were not reachable (HTTP 403). Vehicles are a visual simulation of volume, not a traffic model: no signals, turning counts or congestion.",
       "crs": "Local tangent plane (equirectangular about origin), metres; x east, y north. Source data WGS84 (EPSG:4326)."
+    },
+    {
+      "id": "news",
+      "title": "News Owl",
+      "source": "Brookline.News, Town of Brookline, Public Library of Brookline, Brookline Interactive Group",
+      "sourceUrl": "https://brookline.news/feed/",
+      "license": "Headlines remain the property of their publishers; linked, not relicensed",
+      "snapshot": "2026-12-30",
+      "featureCount": 8,
+      "provenance": "Headlines and links from publisher feeds; locations estimated by place-name matching",
+      "gaps": "Only stories naming a recognisable Brookline place appear. The owl, its perch and its route are illustrative."
     },
     {
       "id": "parking",

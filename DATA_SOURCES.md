@@ -108,6 +108,12 @@ Copied from the research snapshot into `data/construction/` (`construction_sites
 - **Not included:** applicant, owner and contractor names, contact details and permit valuations. Storeys, unit counts and dates appear only when a public source states them; otherwise the card says "Details not found in public data".
 - **Ageing:** permits close and projects start or stop. The signs are a dated snapshot, not a live feed.
 
+## 10. Local headlines
+
+The refresh reads [Brookline.News](https://brookline.news/feed/) and its [second page](https://brookline.news/feed/?paged=2), [Town News Flash](https://www.brooklinema.gov/RSSFeed.aspx?ModID=1&CID=All), [Public Library of Brookline](https://www.brooklinelibrary.org/feed/) and [Brookline Interactive Group](https://brooklineinteractive.org/feed/). The local snapshot stores only headline, publisher, link, Eastern publication date, identifier and estimated location fields. Feed summaries are discarded after matching. Headlines remain the property of their publishers.
+
+The scheduled workflow runs at 10:17, 16:17 and 22:17 UTC once installed on `main`. It requires permission to write to `main` and `gh-pages` and request a Pages build. Even if the source snapshot is unchanged, it checks the deployed branch. After merge, run the workflow manually and compare the published news file and catalog with the source snapshot.
+
 ## Coordinate system
 
 Sources are fetched in WGS84 (`outSR=4326`). The bake projects everything to a local tangent plane in metres around the origin 42.3245° N, 71.1405° W, using an equirectangular projection (error well under 0.1% across Brookline's ~7 km extent). Axes are x = east and y = north. In three.js space, a point `(x, y)` at elevation `e` is `(x, e, −y)`. `src/data.ts → toLonLat()` inverts the projection for display and correction templates.

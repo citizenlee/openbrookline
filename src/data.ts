@@ -341,3 +341,27 @@ export function pairs(flat: number[]): [number, number][] {
   for (let i = 0; i < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
   return out;
 }
+
+export interface NewsItem {
+  id: string; title: string; source: string; url: string; date: string;
+  place: string; kind: 'address'|'intersection'|'landmark'|'transit'|'neighborhood'|'street';
+  x: number; y: number; ref: string | null;
+}
+export interface NewsData { schema: 1; updated: string; items: NewsItem[] }
+
+export async function loadNews(): Promise<NewsData | null> {
+  try {
+    const response = await fetch(base + 'news.json', { cache: 'no-cache', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return null;
+    const doc: NewsData = await response.json();
+    if (doc.schema !== 1 || !Array.isArray(doc.items) || !Number.isFinite(Date.parse(doc.updated))) return null;
+    doc.items = doc.items.filter(p => {
+      try {
+        return Number.isFinite(p.x) && Number.isFinite(p.y) && typeof p.title === 'string' && p.title.trim() &&
+          new URL(p.url).protocol === 'https:' && typeof p.id === 'string' && typeof p.place === 'string' &&
+          typeof p.source === 'string' && Number.isFinite(Date.parse(p.date));
+      } catch { return false; }
+    });
+    return doc;
+  } catch { return null; }
+}

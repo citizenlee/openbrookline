@@ -70,6 +70,21 @@ export class LabelLayer {
     }
   }
 
+  private active: HTMLElement[] = [];
+
+  avoid(box?: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>) {
+    // Visibility preserves layout so a moving bird can uncover a cached label.
+    const hidden = this.active.map(el => {
+      if (!box) return false;
+      const r = el.getBoundingClientRect();
+      return r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top;
+    });
+    this.active.forEach((el, i) => {
+      const value = hidden[i] ? 'hidden' : '';
+      if (el.style.visibility !== value) el.style.visibility = value;
+    });
+  }
+
   update(camera: THREE.PerspectiveCamera, w: number, h: number) {
     const m = this.inset;
     if (this.cache.unchanged(camera, `${w}:${h}:${this.distScale}:${this.street}:${m.left}:${m.top}:${[...this.hiddenLayers]}`)) return;
@@ -119,6 +134,7 @@ export class LabelLayer {
       if (el.style.opacity !== opacity) el.style.opacity = opacity;
     }
     this.shown = next;
+    this.active = this.els.filter((_, i) => next[i]);
     this.els.forEach((el, i) => {
       const disp = next[i] ? '' : 'none';
       if (el.style.display !== disp) el.style.display = disp;

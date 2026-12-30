@@ -10,7 +10,7 @@
   --hud-shadow: 0 2px 12px rgba(12, 10, 12, 0.28);
 }
 /* inside the shell the page tokens flip, so panels, segments and lists need no second set of rules */
-:is(#topbar, #sidebar, #statusbar, #rail, .help, #ride-hud, #field-tools, #trip) {
+:is(#owl-pill, #owl-card, #topbar, #sidebar, #statusbar, #rail, .help, #ride-hud, #field-tools, #trip) {
   --paper: #1b191b; --paper-2: rgba(255, 255, 255, 0.12); --card: rgba(255, 255, 255, 0.06);
   --ink: #fffdf8; --ink-2: #dcd7ce; --ink-3: #aca69d; --rule: rgba(255, 255, 255, 0.14);
   --brick: #e58a63;

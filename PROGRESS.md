@@ -234,3 +234,11 @@ The local scene copy loads six illustrative Rocketbox poses and four street prop
 - Shopfront buildings fell from 1,157 to 986. The bake removed 178 unsupported classifications and added seven mapped businesses. The remaining sources are 595 survey, 67 OpenStreetMap, 89 same-parcel row estimates and 235 commercial-code estimates. Scheduled frontages remain independent.
 - Added worship evidence for 23 buildings, including eight estimated gables and one dome located from 2025 aerial imagery. Inspector notes distinguish observed evidence from illustrative heights and finishes.
 - Fitted all 22 worship entrances below their eaves and moved the doors and transoms clear of projecting sills. The shortest door leaf measures 2.30 m. The drum windows now glow faintly at night.
+
+## 2026-12-30 · News Owl
+
+Added the feed refresh, catalog integration, offline matching and flight tests, a procedural barred owl, roof and snag perches, the headline card and optional follow camera. The first snapshot contains eight stories. The published snapshot still needs a post-merge check.
+
+The first visual review led to offset roof perches, sign and crown clearance checks, articulated ridge toes, forward climb-outs, tangent approaches, and revised phone and aerial overlays. The browser checks now compare rendered frames with and without the owl and check minimap spacing.
+
+The second review led to projected owl bounds for HTML label placement, tangent circle entries in both directions, longer short-leg climbs and speed matching across all four flight transitions. Browser checks cover label overlap in the local captures, including the jet view.

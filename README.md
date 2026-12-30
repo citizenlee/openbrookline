@@ -123,6 +123,14 @@ Mode buttons sit at the top right. Number keys switch modes too.
 - **Tour**: nine curated stops, from Coolidge Corner to Chestnut Hill.
 - **Deep links**: `#select=<feature-id>`, `#sign=cons-<id>` (open a construction card), `#view=x,y,distance,heading,pitch`, `#mode=bike` (walk, bike, drive, jet, xray), `#weather=rain` (overcast, fog, rain, snow), `#time=1020` (minutes after midnight), `#season=winter` (summer, equinox, winter) or `#month=1&day=10`, `#dow=0` (0 = Monday … 6 = Sunday), `#look=map` (start thematic), `#quality=low` and `#layers=planning,permits` (optional construction layers). Combine them with `&`. The address bar updates as you move, so copying it keeps the view, time, date, weekday, look and quality.
 
+## News Owl
+
+Press **O**, choose **News Owl**, or click the owl to see a local headline. Prev and Next move through nearby stories. Follow owl keeps the bird in view while you orbit. In street modes you can keep moving with the card open. Choose Watch from above to switch to Atlas. Escape closes the card. Turn off News Owl in Layers to hide it.
+
+Locations are estimates from publisher feeds. Open the article for the publisher’s account. The owl and its route are illustrative. With reduced motion enabled it stays perched until you change stories. Without a usable local snapshot it patrols three familiar places.
+
+Run `npm run news -- --report` to review matches and refresh the snapshot. Run `npm run verify` for offline checks, then `npm run build` and `node scripts/verify_owl.mjs` for browser checks and captures in `screenshots/owl/`.
+
 ## Construction signs
 
 Large signs hover over Brookline's major building projects. They are readable in every mode (atlas, walk, bike, drive and jet pack) and can be clicked or reached with <kbd>Tab</kbd> and opened with <kbd>Enter</kbd> (<kbd>Esc</kbd> closes the card). Each card gives a plain-English description, the status, a caveat, the date it was checked, the source links and record numbers. Where public records say nothing, the card says **"Details not found in public data"**. Cards never show applicant, owner or contractor details, and never invent storeys, units or dates.

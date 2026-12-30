@@ -81,6 +81,7 @@ function hash01(s: string, salt = 0) {
 
 // ------------------------------------------------------------------ roof model
 interface RoofModel {
+  parapetTop?: number;
   kind: 0 | 1 | 2; // flat, gable, hip
   roofZ: number; // flat roof surface
   eave: number;
@@ -362,6 +363,7 @@ export class BuildingLayer {
   realMaterial: THREE.MeshStandardMaterial;
   mode: ColourMode = 'real';
   selected = -1;
+  roofObstacles = new Map<number, [number, number, number][]>();
   roofs: RoofModel[] = [];
   clutter = new THREE.Group();
   private outline: THREE.LineSegments | null = null;
@@ -454,7 +456,7 @@ export class BuildingLayer {
         }
       }
       const parapet = model.kind === 0 && PARAPET_FAMS.has(fam) && b.h > 6;
-      if (parapet) model.roofZ = top - 0.55;
+      if (parapet) { model.roofZ = top - 0.55; model.parapetTop = top; }
       this.roofs[bi] = model;
       const eaveRel = model.eave - b.gnd;
       const st = style === 7 ? 1 : Math.max(1, Math.min(b.fac.st || 1, Math.floor(eaveRel / 2.5) || 1));
@@ -537,6 +539,12 @@ export class BuildingLayer {
           if (parapet && ri === 0) {
             const ni = [-n[0], 0, -n[2]];
             const inf = [matId, fh, F_PARTY, eaveRel];
+            // A narrow coping gives the parapet a physical top surface.
+            const cap = (x: number, y: number, inset: number) =>
+              A.vert(x - inset * n[0], y + inset * n[2], top, [0, 1, 0], wallTone, 0, top - b.gnd, inf, info2, wallCol);
+            cap(ax, ay, 0); cap(bx, by, 0); cap(bx, by, .24);
+            cap(ax, ay, 0); cap(bx, by, .24); cap(ax, ay, .24);
+            A.f2b.push(bi, bi);
             const rz = model.roofZ;
             A.vert(bx, by, rz, ni, wallTone, len, rz - b.gnd, inf, info2, wallCol);
             A.vert(ax, ay, rz, ni, wallTone, 0, rz - b.gnd, inf, info2, wallCol);
@@ -630,6 +638,8 @@ export class BuildingLayer {
         if (fp.at(x, y) === bi) {
           const zTop = roofHeight(model, x, y);
           chimneys.push([x, y, zTop - 1.6, zTop + 1.1, hash01(b.id, 6)]);
+          if (!this.roofObstacles.has(bi)) this.roofObstacles.set(bi, []);
+          this.roofObstacles.get(bi)!.push([x, y, 0.6]);
           this.stats.chimneys++;
         } else this.stats.chimneysSkipped++;
       }
@@ -640,6 +650,8 @@ export class BuildingLayer {
           const y = b.c[1] + (hash01(b.id, 50 + k) - 0.5) * Math.sqrt(b.footprintM2) * 0.6;
           if (fp.at(x, y) !== bi) continue;
           hvac.push([x, y, model.roofZ, 1.2 + hash01(b.id, 70 + k) * 2, hash01(b.id, 90 + k)]);
+          if (!this.roofObstacles.has(bi)) this.roofObstacles.set(bi, []);
+          this.roofObstacles.get(bi)!.push([x, y, hvac[hvac.length - 1][3] * 0.75]);
           this.stats.hvac++;
         }
       }

@@ -7,6 +7,7 @@
 // minimum feature counts, Brookline's boundary, the catalog, and the
 // community-correction merge. Exits non-zero on any failure.
 
+import { validateNews } from './lib/news.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +26,8 @@ const ok = (cond, msg, warnOnly = false) => {
 const read = (f) => JSON.parse(fs.readFileSync(path.join(D, f), 'utf8'));
 
 // ---------------------------------------------------------------- files
-const FILES = ['parking.json', 'buildings_coarse.json', 'roads_coarse.json', 'meta.json', 'terrain.bin', 'boundary.json', 'buildings.json', 'parcels.json', 'trees.json', 'roads.json', 'landcover.json', 'transit.json', 'places.json', 'tour.json', 'search.json', 'corrections_applied.json', 'catalog.json', 'traffic.json', 'construction.json', 'ground_ortho.jpg', 'objects.json'];
+validateNews(read('news.json'), read('boundary.json'));
+const FILES = ['news.json', 'parking.json', 'buildings_coarse.json', 'roads_coarse.json', 'meta.json', 'terrain.bin', 'boundary.json', 'buildings.json', 'parcels.json', 'trees.json', 'roads.json', 'landcover.json', 'transit.json', 'places.json', 'tour.json', 'search.json', 'corrections_applied.json', 'catalog.json', 'traffic.json', 'construction.json', 'ground_ortho.jpg', 'objects.json'];
 for (const f of FILES) ok(fs.existsSync(path.join(D, f)), `file present: public/data/${f}`);
 if (fails.length) finish();
 
@@ -269,7 +271,7 @@ for (const s of tour) {
 }
 
 // ---------------------------------------------------------------- catalog
-const actual = { parking: parking.features.length, buildings: buildings.length, parcels: parcels.length, trees: trees.length, roads: roads.length, corrections: corr.applied.length };
+const actual = { news: read('news.json').items.length, parking: parking.features.length, buildings: buildings.length, parcels: parcels.length, trees: trees.length, roads: roads.length, corrections: corr.applied.length };
 for (const l of catalog.layers) {
   ok(['id', 'title', 'source', 'sourceUrl', 'license', 'snapshot', 'featureCount', 'provenance'].every((k) => l[k] !== undefined && l[k] !== ''), `catalog entry complete: ${l.id}`);
   if (actual[l.id] != null) ok(l.featureCount === actual[l.id], `catalog featureCount matches data: ${l.id} (${l.featureCount})`);

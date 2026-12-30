@@ -8,6 +8,7 @@
 // ORIGIN (see scripts/lib/geo.mjs): [x east, y north], rounded to 0.1 m.
 
 import { streetObjects } from './lib/street_objects.mjs';
+import { newsCatalogEntry } from './lib/news.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PNG } from 'pngjs';
@@ -744,7 +745,7 @@ if (fs.existsSync(tiFile)) {
 // ---------------------------------------------------------------- construction & permit signs
 // Source: data/construction/construction_sites.json, a dated (2026-12-26) research snapshot of Town of
 // Brookline Accela Building records, the Town 40B tracker, Public Schools of Brookline updates and local
-// news, compiled from those public sources (see data/construction/SOURCES.md). No personal data is kept:
+// news, compiled from public local sources (see data/construction/SOURCES.md). No personal data is kept:
 // the snapshot has no applicant, contractor or unit fields, and we copy only the fields below.
 console.log('Construction & permit signs');
 const consFile = path.join(ROOT, 'data', 'construction', 'construction_sites.json');
@@ -1072,6 +1073,8 @@ catalog.push(
     gaps: 'MassDOT hourly count data and seasonal factor PDFs were not reachable (HTTP 403). Vehicles are a visual simulation of volume, not a traffic model: no signals, turning counts or congestion.', crs: meta.crs,
   }] : []),
 );
+const newsFile = path.join(OUT, 'news.json');
+if (fs.existsSync(newsFile)) catalog.push(newsCatalogEntry(readJSON(newsFile)));
 const catalogDoc = { generated: meta.built, project: 'Open Brookline', counts, layers: catalog };
 writeJSON(path.join(ROOT, 'layers', 'catalog.json'), catalogDoc, true);
 writeJSON(path.join(OUT, 'catalog.json'), catalogDoc);

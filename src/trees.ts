@@ -17,6 +17,13 @@ export function treeForm(t: Tree) {
   return { height, crownR, clearance: 2.95, trunkH: Math.max(1.8, height - crownR * 1.5) };
 }
 
+/** Conservative bounds for the illustrative foliage cards in both detail levels. */
+export function crownEnvelope(t: Tree, i: number, f = treeForm(t)) {
+  const squash = t.genus === 'Pinus' || t.genus === 'Picea' ? 1.5 : f.trimmed ? .9 : .79+.235*Math.sin(i*73);
+  const center = t.g + Math.max(f.clearance, f.trunkH-.38*f.crownR) + f.crownR*squash*1.25;
+  return { center, squash, r: f.crownR * 1.55, z: center + f.crownR * squash * 1.5 };
+}
+
 const GENUS_TINT: Record<string, string> = {
   Acer: '#7f9f5a', Quercus: '#6f8f4e', Tilia: '#8aa660', Gleditsia: '#9db56a', Malus: '#93a865', Pyrus: '#8ca25c',
   Prunus: '#94a86a', Zelkova: '#7a9a56', Ulmus: '#7c9b57', Platanus: '#86a35e', Ginkgo: '#a3b765', Pinus: '#5b7a4a',
@@ -260,9 +267,9 @@ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.94, 0.97), uSnow * smooths
       if (!this.grid.has(cell)) this.grid.set(cell, []);
       this.grid.get(cell)!.push(i);
       const f = treeForm(t);
-      const squash = t.genus === 'Pinus' || t.genus === 'Picea' ? 1.5 : f.trimmed ? .9 : .79+.235*Math.sin(i*73);
+      const { squash, center } = crownEnvelope(t, i, f);
       q.setFromAxisAngle(new THREE.Vector3(0,1,0), i*2.4);
-      p.set(t.x, t.g + Math.max(f.clearance, f.trunkH-.38*f.crownR) + f.crownR*squash*1.25, -t.y);
+      p.set(t.x, center, -t.y);
       s.set(f.crownR, f.crownR * squash, f.crownR*(.89+.13*Math.sin(i*49)));
       m.compose(p, q, s);
       this.crowns.setMatrixAt(i, m);

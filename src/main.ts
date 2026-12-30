@@ -11,6 +11,8 @@ import { objectGround } from './objectGround';
 import './style.css';
 import './touch.css';
 import './hud.css';
+import './owl.css';
+import type { NewsOwl } from './newsOwl';
 import { buildStorefronts } from './storefronts';
 import { setupTouch } from './touch';
 import * as THREE from 'three';
@@ -47,7 +49,7 @@ const isRide = (m: Mode) => RIDE_MODES.includes(m);
 const isStreet = (m: Mode) => m === 'walk' || isRide(m);
 const COOLIDGE_START = { x: 1570.9, y: 1972.5, heading: 325 };
 const CORNER_APPROACH = { x: 1592.6, y: 1933, heading: 348 };
-type LayerKey = 'parking' | 'objects' | 'buildings' | 'parcels' | 'streets' | 'bike' | 'trees' | 'parks' | 'transit' | 'landmarks' | 'construction' | 'planning' | 'permits';
+type LayerKey = 'news' | 'parking' | 'objects' | 'buildings' | 'parcels' | 'streets' | 'bike' | 'trees' | 'parks' | 'transit' | 'landmarks' | 'construction' | 'planning' | 'permits';
 
 /** animated pedestrians within 75 m: fewer on phones and fanless laptops */
 const PEOPLE_CAP: Record<Quality, number> = { low: 10, medium: 16, high: 18 };
@@ -78,6 +80,7 @@ async function main() {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  let newsOwl: NewsOwl | undefined;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(42, 1, 0.5, 30000);
 
@@ -140,6 +143,7 @@ async function main() {
   }
   let anim: { t0: number; dur: number; fromPos: THREE.Vector3; fromTgt: THREE.Vector3; toPos: THREE.Vector3; toTgt: THREE.Vector3 } | null = null;
   function flyTo(x: number, y: number, dist = 400, heading?: number, pitch = 40, dur = 1400) {
+    newsOwl?.stopFollow();
     if (isStreet(mode)) setMode('atlas');
     if (heading == null) {
       const d = camera.position.clone().sub(controls.target);
@@ -149,6 +153,7 @@ async function main() {
     anim = { t0: performance.now(), dur, fromPos: camera.position.clone(), fromTgt: controls.target.clone(), toPos: f.pos, toTgt: f.target };
   }
   function jumpTo(x: number, y: number, dist: number, heading: number, pitch: number) {
+    newsOwl?.stopFollow();
     anim = null; // an instant jump cancels any fly-to still in progress
     const f = frame(x, y, dist, heading, pitch);
     camera.position.copy(f.pos);
@@ -177,9 +182,10 @@ async function main() {
   }
 
   // ------------------------------------------------------------ layer toggles
-  const layerState: Record<LayerKey, boolean> = { parking: true, objects: true, buildings: true, parcels: false, streets: true, bike: true, trees: true, parks: true, transit: true, landmarks: true, construction: true, planning: false, permits: false };
+  const layerState: Record<LayerKey, boolean> = { news: true, parking: true, objects: true, buildings: true, parcels: false, streets: true, bike: true, trees: true, parks: true, transit: true, landmarks: true, construction: true, planning: false, permits: false };
   function renderLayers() {
     const LAYERS: { key: LayerKey; name: string; sw: string; count: number | undefined }[] = [
+      { key: 'news', name: 'News Owl', sw: '#8a6a4a', count: newsOwl?.api.stories().length ?? 0 },
       { key: 'buildings', name: 'Buildings', sw: '#e6d3b3', count: world.meta.counts.buildings },
       { key: 'parcels', name: 'Parcels / lots', sw: '#8c6a48', count: world.meta.counts.parcels },
       { key: 'streets', name: 'Streets & sidewalks', sw: '#b5aea2', count: world.meta.counts.roads + world.meta.counts.sidewalks + world.meta.counts.crossings + world.meta.counts.paths },
@@ -199,6 +205,7 @@ async function main() {
   renderLayers();
   let storefronts: THREE.Group | undefined;
   function applyLayers() {
+    newsOwl?.setVisible(layerState.news);
     if (parking) { parking.group.visible = layerState.parking; parking.highlight(mode === 'xray'); }
     if (infill) infill.mesh.visible = layerState.streets;
     if (storefronts) storefronts.visible = layerState.buildings;
@@ -472,6 +479,7 @@ async function main() {
   let pendingStart: Start | undefined;
   let pendingMode = hash.get('mode') as Mode | null;
   function setMode(m: Mode, start?: Start) {
+    newsOwl?.stopFollow();
     if (m === 'xray') void ensureParcels();
     if (!buildings && m !== 'atlas') {
       pendingStart = start;
@@ -601,6 +609,7 @@ async function main() {
   let selLine: THREE.Line | null = null;
 
   function select(sel: Selection | null, fly = false) {
+    if (sel) newsOwl?.stopFollow();
     pendingSearch = null;
     current = sel;
     currentSign = null;
@@ -756,11 +765,13 @@ async function main() {
     if (layerState.parking && parking) targets.push(...parking.pickables);
     targets.push(...construction.pickables);
     const hits = raycaster.intersectObjects(targets, false);
+    const g = pickGround(raycaster.ray, ground);
+    const groundDist = g ? g.distanceTo(raycaster.ray.origin) : Infinity;
+    if (!locate && newsOwl?.pick(raycaster.ray, hits[0]?.distance ?? Infinity, groundDist)) return;
     // a sign hovering in front of everything else wins
     const signHit = hits.find((h) => h.object.userData.layer === 'construction');
     if (!locate && signHit) { const sg = construction?.byId(signHit.object.userData.id); if (sg) return openSign(sg.site, sg.btn); }
-    const g = pickGround(raycaster.ray, ground);
-    const groundDist = g ? g.distanceTo(raycaster.ray.origin) : Infinity;
+
     const hit = hits.find((h) => h.distance <= groundDist + 3);
     const choose=(sel:Selection|null)=>{
       if(locate)locate(hit?.point ?? g,sel??undefined);
@@ -905,6 +916,7 @@ async function main() {
   let shown: SearchEntry[] = [];
   let active = 0;
   function runSearch() {
+    newsOwl?.stopFollow();
     const q = norm(input.value);
     if (q.length < 2) { results.hidden = true; return; }
     const toks = q.split(' ');
@@ -983,7 +995,9 @@ async function main() {
   // ------------------------------------------------------------ keyboard
   window.addEventListener('keydown', (e) => {
     if ((e.target as HTMLElement).tagName === 'INPUT') return;
-    if (e.key === 'Escape') { if (!modal.hidden) closeModal(); else if (closeSign()) { /* returned focus to the sign */ } else if(current) select(null); else if (isStreet(mode)) setMode('atlas'); else select(null); }
+    if (e.key === 'Escape') { if (!modal.hidden) closeModal(); else if (closeSign()) { /* returned focus to the sign */ } else if (newsOwl?.escape()) return; else if(current) select(null); else if (isStreet(mode)) setMode('atlas'); else select(null); }
+    if (e.key.toLowerCase() === 'o' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat &&
+        !(e.target as HTMLElement).closest('input, textarea, select') && modal.hidden) newsOwl?.toggle();
     const KEYS: Record<string, Mode> = { '1': 'atlas', '2': 'walk', '3': 'xray', '4': 'bike', '5': 'drive', '6': 'jet' };
     if (KEYS[e.key]) setMode(KEYS[e.key]);
     if (e.key === '?' && isStreet(mode)) { toggleHelp(); return; }
@@ -1032,6 +1046,7 @@ async function main() {
     const simDt = transitTime === null ? dt
       : lastTransitTime === null ? 0 : THREE.MathUtils.clamp(transitTime - lastTransitTime, 0, .1);
     lastTransitTime = transitTime;
+    newsOwl?.update(dt);
     if (anim) {
       const t = Math.min(1, (now - anim.t0) / anim.dur);
       const k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -1046,6 +1061,7 @@ async function main() {
     else if(journeys.tick(dt,mode,walk,atmosphere.weather==='rain')){ /* On board or selecting a trip. */ }
     else if (mode === 'walk') walk.update(dt);
     else if (isRide(mode)) ride.update(dt);
+    else if (newsOwl?.cameraActive()) newsOwl.updateCamera(dt);
     else {
       controls.update();
       // keep the orbit target on the ground and the camera above it
@@ -1132,6 +1148,7 @@ async function main() {
     buildings?.updateLod(camera.position);
     camera.updateMatrixWorld();
     construction?.update(camera, window.innerWidth, window.innerHeight, true, isStreet(mode) || dist < 100);
+    newsOwl?.updateTag();
     renderer.info.reset(); // count every pass of the frame (bloom composer included)
     if (storefronts?.visible) {
       for (const item of storefronts.children) {
@@ -1154,6 +1171,7 @@ async function main() {
       labels.inset.top = phone ? 78 : 68;
     }
     labels?.update(camera, window.innerWidth, window.innerHeight);
+    labels?.avoid(newsOwl?.screenBox());
     frames++;
     if (now - fpsT > 500) {
       fps = (frames * 1000) / (now - fpsT);
@@ -1201,6 +1219,7 @@ async function main() {
 
   // ------------------------------------------------------------ test / automation hooks
   const api = {
+    get owl() { return newsOwl?.api; },
     coarseReady: true,
     fullReady: false,
     ready: false,
@@ -1220,6 +1239,7 @@ async function main() {
     setColour,
     tourStop,
     walkAt,
+    get walk() { return walk; },
     select: (id: string, fly = true) => { const s = idIndex.get(id); if (s) select(s, fly); return !!s; },
     setSun: (s: Season, min: number) => { minutes = min; ($('#time') as HTMLInputElement).value = String(min); setSeason(s); return { month, day }; },
     groundAt: (x: number, y: number) => ground(x, y),
@@ -1286,7 +1306,7 @@ async function main() {
     trolleyStates: () => (fleet?.userData.trolleyStates?.() ?? []) as unknown[],
     liveVehicles: () => liveTransit.vehicles(),
     pollLive: () => liveTransit.poll(),
-    _three: { scene, renderer, sun, camera },
+    _three: { scene, renderer, sun, camera, raycaster },
     find: (re: string) => world.buildings.find((b) => b.name && new RegExp(re, 'i').test(b.name))?.id,
   };
   (window as unknown as { ob: typeof api }).ob = api;
@@ -1446,6 +1466,15 @@ async function main() {
     if (selected?.startsWith('tree-')) api.select(selected);
     hashReady = true;
     updateHash();
+    try {
+      const { NewsOwl } = await import('./newsOwl');
+      newsOwl ??= new NewsOwl({
+        scene, camera, controls, world, ground, fp: footprints, layer: buildings, roadNet,
+        street: () => isStreet(mode), atlas: () => setMode('atlas'), cancel: () => { anim = null; },
+        changed: renderLayers, signs: () => construction.signs,
+      });
+      newsOwl.setVisible(layerState.news);
+    } catch (error) { console.warn('News Owl unavailable', error); }
   }
 
   async function refineObjects() {
