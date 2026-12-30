@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-26T22:51:58.878Z",
+  "generated": "2026-12-30T16:26:34.207Z",
   "project": "Open Brookline",
   "counts": {
     "objects": 4175,
@@ -38,7 +38,7 @@
     "corrections": 2,
     "trafficWaysMatched": 1151,
     "roofColoursFromAerial": 12616,
-    "buildingsWithShopfront": 1157,
+    "buildingsWithShopfront": 986,
     "treesSuspectDbh": 11,
     "roadsSuspectWidthTag": 172
   },
@@ -269,7 +269,7 @@
       "source": "corrections/*.json in this repository",
       "sourceUrl": "corrections/README.md",
       "license": "CC0-1.0 / contributor-provided (see CONTRIBUTING.md)",
-      "snapshot": "2026-12-26",
+      "snapshot": "2026-12-30",
       "featureCount": 2,
       "provenance": "community-verified",
       "notes": "Applied on top of the baseline at bake time; affected features are flagged verified=true with the correction record attached.",
@@ -281,19 +281,19 @@
       "title": "Facades & roofs (data-informed illustration)",
       "file": "public/data/buildings.json (fac, roof)",
       "group": "Buildings",
-      "source": "Rules in scripts/lib/facades.mjs over MassGIS L3 assessor STYLE / YEAR_BUILT, Town GIS storeys and use, MHC inventory style, OSM building tags, Town Storefront Survey",
+      "source": "Rules in scripts/lib/facades.mjs over MassGIS L3 assessor STYLE / YEAR_BUILT, Town GIS storeys and use, MHC inventory style and use, OSM building tags and business and worship points, Town Storefront Survey, parcel use codes, community corrections and MassGIS 2025 aerial imagery",
       "sourceUrl": "scripts/lib/facades.mjs",
       "license": "Derived; inherits the source licences above",
-      "snapshot": "2026-12-26",
+      "snapshot": "2026-12-30",
       "featureCount": 13703,
       "provenance": "estimated",
       "counts": {
         "material": {
-          "concrete": 214,
-          "brick": 3388,
-          "clapboard": 7327,
-          "stone": 369,
-          "shingle": 2083,
+          "concrete": 213,
+          "brick": 3399,
+          "clapboard": 7319,
+          "stone": 368,
+          "shingle": 2082,
           "stucco": 308,
           "glass": 14
         },
@@ -301,8 +301,8 @@
           "estimated": 13703
         },
         "roofShape": {
-          "flat": 4342,
-          "gabled": 8038,
+          "flat": 4336,
+          "gabled": 8044,
           "hipped": 1318,
           "gambrel": 3,
           "mansard": 1,
@@ -317,26 +317,34 @@
           "estimated": 1087
         },
         "family": {
-          "modern": 465,
-          "commercial": 962,
-          "colonial": 4069,
-          "rowhouse": 2023,
-          "apartment": 325,
+          "modern": 464,
+          "apartment": 425,
+          "colonial": 4071,
+          "rowhouse": 2009,
           "shingle": 292,
-          "victorian": 601,
+          "victorian": 594,
           "outbuilding": 1988,
           "tudor": 382,
           "decker": 1609,
-          "civic": 288,
+          "worship": 17,
+          "civic": 281,
+          "commercial": 874,
           "stucco": 16,
           "ranch": 435,
           "cape": 209,
-          "classical": 37,
-          "garage": 2
+          "garage": 2,
+          "classical": 35
         },
-        "shopfront": 1157
+        "shopfront": 986,
+        "shopfrontSrc": {
+          "code": 235,
+          "survey": 595,
+          "osm": 67,
+          "row": 89
+        },
+        "worship": 23
       },
-      "estimated": "Wall material, wall colour, window layout, doors, trim and porches are ESTIMATED illustrations. No open public dataset records the actual wall appearance of Brookline buildings. Roof shape is estimated from style and size unless OSM roof:shape or a correction says otherwise.",
+      "estimated": "Wall material, wall colour, window layout, doors, trim and porches are ESTIMATED illustrations. No open public dataset records the actual wall appearance of Brookline buildings. Shopfronts use corrections, survey records, OSM businesses, nearby evidence on the same parcel or commercial codes. Worship roof rise and dome height are illustrative estimates above the recorded walls. Dome position, width and colour come from MassGIS 2025 aerial imagery. Roof shape is estimated from style and size unless OSM roof:shape or a correction says otherwise.",
       "notes": "Each building carries fac.mSrc / fac.cSrc / roof.sSrc / roof.cSrc so the inspector can say which values are estimated, from OSM, from aerial imagery or community-verified.",
       "gaps": "Porch placement, window counts and exact colours are not measured. LiDAR roof form (USGS/MassGIS 2021 QL1) is not used yet: the raw point clouds are too large to fetch for this release.",
       "crs": "Local tangent plane (equirectangular about origin), metres; x east, y north. Source data WGS84 (EPSG:4326)."

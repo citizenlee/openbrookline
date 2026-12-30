@@ -57,9 +57,16 @@ export interface Building extends Correctable {
   roofShape?: string;
   roofColour?: string;
   /** facade: family, family basis, material + source/basis, colour + source, storeys, shopfront */
-  fac: { fam: string; b: string; m: string; mSrc: 'estimated' | 'osm' | 'verified'; mBasis?: string; c: string; cSrc: 'estimated' | 'verified'; st: number; shop?: boolean };
+  fac: { fam: string; b: string; m: string; mSrc: 'estimated' | 'osm' | 'verified'; mBasis?: string; c: string; cSrc: 'estimated' | 'verified'; st: number;
+    shop?: boolean;
+    shopSrc?: 'verified' | 'survey' | 'osm' | 'row' | 'code';
+    wor?: { k: 'church' | 'synagogue' | 'other'; form: 'dome' | 'gable' | 'hall' | 'modern' | 'house'; src: 'osm' | 'mhc' | 'assessor' };
+  };
   /** roof: shape, pitch (deg), shape source + basis, colour + source */
-  roof: { s: string; p: number; sSrc: 'estimated' | 'osm' | 'verified'; sBasis: string; c: string; cSrc: 'aerial' | 'estimated' | 'verified' };
+  roof: { s: string; p: number; sSrc: 'estimated' | 'osm' | 'verified'; sBasis: string; c: string; cSrc: 'aerial' | 'estimated' | 'verified';
+    rise?: number;
+    dome?: { x: number; y: number; r: number; drum: number; rise: number; c: string };
+  };
   storefrontName?: string;
   historicNote?: string;
   c: [number, number];

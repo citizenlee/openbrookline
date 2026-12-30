@@ -14,7 +14,7 @@
     "coarse": "node scripts/build_coarse.mjs",
     "ortho": "node scripts/bake_ortho.mjs",
     "data": "npm run fetch && npm run bake",
-    "verify": "node scripts/check_project.mjs && node scripts/check_bus_lanes.mjs && node scripts/check_trolley_glb.mjs && node scripts/check_bus_glb.mjs && node scripts/check_transit_boarding.mjs",
+    "verify": "node scripts/check_project.mjs && node scripts/check_shopfronts.mjs && node scripts/check_bus_lanes.mjs && node scripts/check_trolley_glb.mjs && node scripts/check_bus_glb.mjs && node scripts/check_transit_boarding.mjs",
     "screenshots": "node scripts/screenshots.mjs"
   },
   "dependencies": {

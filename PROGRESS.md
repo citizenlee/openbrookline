@@ -228,3 +228,9 @@ The local scene copy loads six illustrative Rocketbox poses and four street prop
 - Fixed normal camera visibility, travel-right platform selection, independent section transforms, graded sill heights, rider transitions and GLB material cleanup. Live C and 66 exchanges follow each vehicle’s reported stop state.
 - Expanded boarding checks to cover both Coolidge directions, elevated slopes, distinct section poses, gait attributes and simulated live reports without scheduled runs.
 - Set the northbound Route 66 berth at Harvard and Beacon back 8.5 m so both doors face the sidewalk. The boarding check now tests the drawn sidewalk and crosswalk and checks that riders clear nearby trees.
+
+## 2026-12-30 · Shopfront evidence and houses of worship
+
+- Shopfront buildings fell from 1,157 to 986. The bake removed 178 unsupported classifications and added seven mapped businesses. The remaining sources are 595 survey, 67 OpenStreetMap, 89 same-parcel row estimates and 235 commercial-code estimates. Scheduled frontages remain independent.
+- Added worship evidence for 23 buildings, including eight estimated gables and one dome located from 2025 aerial imagery. Inspector notes distinguish observed evidence from illustrative heights and finishes.
+- Fitted all 22 worship entrances below their eaves and moved the doors and transoms clear of projecting sills. The shortest door leaf measures 2.30 m. The drum windows now glow faintly at night.

@@ -16,6 +16,8 @@ import {
   BBOX, ORIGIN, OSM_RELATION, project, unproject, ringArea, ringCentroid, pointInRing, pointInPolygon,
   simplify, stitchRings, tileXToLon, tileYToLat, lonToTileX, latToTileY,
 } from './lib/geo.mjs';
+import { shopEvidence } from './lib/shopfronts.mjs';
+import { DOMES, worshipEvidence } from './lib/worship.mjs';
 import { describeBuilding } from './lib/facades.mjs';
 import { matchTraffic, PROFILES, CLASS_DEFAULT, DERIV } from './lib/traffic.mjs';
 import { loadCorrections, applyCorrections } from './lib/corrections.mjs';
@@ -687,13 +689,29 @@ console.log('Facades & roofs');
 const orthoFile = path.join(RAW, 'ortho_roof_colours.json');
 const orthoDoc = fs.existsSync(orthoFile) ? readJSON(orthoFile) : null;
 if (!orthoDoc) console.log('  (no data/raw/ortho_roof_colours.json: run `npm run ortho` for aerial roof colours)');
-for (const b of buildings) describeBuilding(b, orthoDoc?.roofs);
-const facCounts = { material: {}, materialSrc: {}, roofShape: {}, roofShapeSrc: {}, roofColourSrc: {}, family: {}, shopfront: 0 };
+// Index the final, rounded outer rings used by the viewer. Do not alter the
+// original point-in-polygon survey lists or publish extra OSM tags.
+const codes = new Map(parcels.map(p => [p.id, p.classCode]));
+const footprintGrid = new Grid(60);
+for (const building of buildings) {
+  const flat = building.rings[0], ring = [];
+  for (let i = 0; i < flat.length; i += 2) ring.push([flat[i], flat[i + 1]]);
+  footprintGrid.insertBBox({ building, contains: p => pointInRing([p.x, p.y], ring) }, ...bboxOf(ring));
+}
+const nearby = (p, radius) => footprintGrid.query(p.x, p.y, radius);
+const shops = shopEvidence(stores, pois, nearby, codes);
+const worship = worshipEvidence(buildings, pois, nearby, codes, poiRaw, osmBT);
+const domes = new Map(buildings.filter(b => DOMES[b.id]).map(b => [b.parcel, b]));
+const context = { codes, shops, worship, domes };
+// Resolve finishes on the domed buildings before their attached halls.
+for (const b of domes.values()) describeBuilding(b, orthoDoc?.roofs, context);
+for (const b of buildings) if (!DOMES[b.id]) describeBuilding(b, orthoDoc?.roofs, context);
+const facCounts = { material: {}, materialSrc: {}, roofShape: {}, roofShapeSrc: {}, roofColourSrc: {}, family: {}, shopfront: 0, shopfrontSrc: {}, worship: worship.size };
 for (const b of buildings) {
   const inc = (o, k) => (o[k] = (o[k] || 0) + 1);
   inc(facCounts.material, b.fac.m); inc(facCounts.materialSrc, b.fac.mSrc); inc(facCounts.family, b.fac.fam);
   inc(facCounts.roofShape, b.roof.s); inc(facCounts.roofShapeSrc, b.roof.sSrc); inc(facCounts.roofColourSrc, b.roof.cSrc);
-  if (b.fac.shop) facCounts.shopfront++;
+  if (b.fac.shop) { facCounts.shopfront++; inc(facCounts.shopfrontSrc, b.fac.shopSrc); }
 }
 console.log('  ', JSON.stringify(facCounts));
 
@@ -726,7 +744,7 @@ if (fs.existsSync(tiFile)) {
 // ---------------------------------------------------------------- construction & permit signs
 // Source: data/construction/construction_sites.json, a dated (2026-12-26) research snapshot of Town of
 // Brookline Accela Building records, the Town 40B tracker, Public Schools of Brookline updates and local
-// news, compiled by the Astra research run (see data/construction/SOURCES.md). No personal data is kept:
+// news, compiled from those public sources (see data/construction/SOURCES.md). No personal data is kept:
 // the snapshot has no applicant, contractor or unit fields, and we copy only the fields below.
 console.log('Construction & permit signs');
 const consFile = path.join(ROOT, 'data', 'construction', 'construction_sites.json');
@@ -1015,10 +1033,10 @@ catalog.push(
 catalog.push(
   {
     id: 'facades', title: 'Facades & roofs (data-informed illustration)', file: 'public/data/buildings.json (fac, roof)', group: 'Buildings',
-    source: 'Rules in scripts/lib/facades.mjs over MassGIS L3 assessor STYLE / YEAR_BUILT, Town GIS storeys and use, MHC inventory style, OSM building tags, Town Storefront Survey', sourceUrl: 'scripts/lib/facades.mjs',
+    source: 'Rules in scripts/lib/facades.mjs over MassGIS L3 assessor STYLE / YEAR_BUILT, Town GIS storeys and use, MHC inventory style and use, OSM building tags and business and worship points, Town Storefront Survey, parcel use codes, community corrections and MassGIS 2025 aerial imagery', sourceUrl: 'scripts/lib/facades.mjs',
     license: 'Derived; inherits the source licences above', snapshot: today, featureCount: buildings.length, provenance: 'estimated',
     counts: facCounts,
-    estimated: 'Wall material, wall colour, window layout, doors, trim and porches are ESTIMATED illustrations. No open public dataset records the actual wall appearance of Brookline buildings. Roof shape is estimated from style and size unless OSM roof:shape or a correction says otherwise.',
+    estimated: 'Wall material, wall colour, window layout, doors, trim and porches are ESTIMATED illustrations. No open public dataset records the actual wall appearance of Brookline buildings. Shopfronts use corrections, survey records, OSM businesses, nearby evidence on the same parcel or commercial codes. Worship roof rise and dome height are illustrative estimates above the recorded walls. Dome position, width and colour come from MassGIS 2025 aerial imagery. Roof shape is estimated from style and size unless OSM roof:shape or a correction says otherwise.',
     notes: 'Each building carries fac.mSrc / fac.cSrc / roof.sSrc / roof.cSrc so the inspector can say which values are estimated, from OSM, from aerial imagery or community-verified.',
     gaps: 'Porch placement, window counts and exact colours are not measured. LiDAR roof form (USGS/MassGIS 2021 QL1) is not used yet: the raw point clouds are too large to fetch for this release.', crs: meta.crs,
   },

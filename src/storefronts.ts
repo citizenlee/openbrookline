@@ -69,6 +69,7 @@ export function buildStorefronts(world: World, buildings: BuildingLayer, footpri
     let distance = owner < 0 ? 16 ** 2 : Infinity;
     const nearby = owner >= 0 ? [owner] : footprints.nearby(p.x, p.y, 16);
     for (const bi of nearby) for (const wall of walls.get(bi) ?? []) {
+      if (!world.buildings[bi].fac.shop) continue;
       const x = p.x - wall.ax, y = p.y - wall.ay;
       const t = THREE.MathUtils.clamp(x * wall.dx + y * wall.dy, 0, wall.len);
       const d = (x - t * wall.dx) ** 2 + (y - t * wall.dy) ** 2;
@@ -90,6 +91,7 @@ export function buildStorefronts(world: World, buildings: BuildingLayer, footpri
 
   // Only infer one sign when there is a unique active survey record.
   for(const [bi,active] of surveyed){
+    if (!world.buildings[bi].fac.shop) continue;
     if(active.length!==1||handled.has(bi)||placed.has(bi))continue;
     const wall=walls.get(bi)?.sort((a,b)=>b.len-a.len)[0];
     if(wall)tenants.set(wall,[{name:active[0],along:wall.len/2}]);

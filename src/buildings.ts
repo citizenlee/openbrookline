@@ -56,10 +56,11 @@ export function buildingColour(b: Building, mode: ColourMode, out: THREE.Color):
 
 // ------------------------------------------------------------------ facade codes
 const MAT_ID: Record<string, number> = { clapboard: 0, shingle: 1, brick: 2, stone: 3, stucco: 4, concrete: 5, glass: 6, metal: 7 };
-const M_TUDOR = 8, M_ROOF_FLAT = 10, M_ROOF_PITCH = 11, M_TRIM = 12;
+const M_TUDOR = 8, M_ROOF_FLAT = 10, M_ROOF_PITCH = 11, M_TRIM = 12, M_DOME = 13, M_DRUM_GLASS = 14;
 const F_SHOP = 1, F_FRONT = 2, F_PARTY = 4, F_CORNICE = 8;
-/** window style: 0 house, 1 apartment, 2 commercial, 3 modern, 4 civic, 5 garage, 6 curtain wall */
+/** window style: 0 house, 1 apartment, 2 commercial, 3 modern, 4 civic, 5 garage, 6 curtain wall, 7 worship */
 function windowStyle(b: Building) {
+  if (b.fac.fam === 'worship') return 7;
   if (b.fac.m === 'glass') return 6;
   switch (b.fac.fam) {
     case 'apartment': return 1;
@@ -70,7 +71,7 @@ function windowStyle(b: Building) {
     default: return 0;
   }
 }
-const PARAPET_FAMS = new Set(['commercial', 'apartment', 'modern', 'civic', 'classical', 'garage']);
+const PARAPET_FAMS = new Set(['commercial', 'apartment', 'modern', 'civic', 'classical', 'garage', 'worship']);
 function hash01(s: string, salt = 0) {
   let h = 2166136261 ^ salt;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -84,10 +85,31 @@ interface RoofModel {
   roofZ: number; // flat roof surface
   eave: number;
   planes: [number, number, number][]; // H = a x + b y + c (metres above eave)
+  dome?: Building['roof']['dome'];
+  azimuth?: number;
   ridge?: { cx: number; cy: number; ux: number; uy: number; halfL: number; halfW: number; rise: number };
 }
 function roofHeight(m: RoofModel, x: number, y: number) {
-  if (m.kind === 0) return m.roofZ;
+  if (m.kind === 0) {
+    const d = m.dome;
+    if (!d) return m.roofZ;
+    const dx = x - d.x, dy = y - d.y, r = Math.hypot(dx, dy);
+    const angle = Math.atan2(dy, dx) - m.azimuth!;
+    // Distance along the normal of the nearest polygon side.
+    const side = (n: number) => r * Math.cos(angle - Math.round(angle * n / (2 * Math.PI)) * 2 * Math.PI / n);
+    const spring = m.roofZ + 1 + d.drum + .35;
+    const radius = side(24) / Math.cos(Math.PI / 24);
+    const lantern = side(8) / Math.cos(Math.PI / 8);
+    if (lantern <= 1.1) return spring + d.rise + 1.6 + .7 * (1 - lantern / 1.1);
+    if (radius <= d.r) {
+      // Interpolate the same six chords used by the mesh, including at the lip.
+      const step = Math.PI / 12, a = Math.floor(Math.acos(radius / d.r) / step) * step;
+      const t = (Math.cos(a) - radius / d.r) / (Math.cos(a) - Math.cos(a + step));
+      return spring + d.rise * THREE.MathUtils.lerp(Math.sin(a), Math.sin(a + step), t);
+    }
+    if (radius <= 12.1) return spring;
+    return m.roofZ + (side(8) <= 12.2 ? 1 : 0);
+  }
   let h = Infinity;
   for (const [a, b, c] of m.planes) h = Math.min(h, a * x + b * y + c);
   return m.eave + Math.max(0, h);
@@ -154,6 +176,155 @@ class Acc {
   }
 }
 
+// Local s runs along a wall and d projects out from it.
+function wallBox(D: Acc, a: [number, number], c: [number, number], len: number, g: number, fh: number, col: THREE.Color, seed: number) {
+  const tx = (c[0] - a[0]) / len, ty = (c[1] - a[1]) / len;
+  const nx = ty, ny = -tx; // outward for CCW ring
+  const info2 = [seed, 0, 0, 0];
+  return (sA: number, sB: number, dA: number, dB: number, z0: number, z1: number) => {
+    const P = (s: number, d: number): [number, number] => [a[0] + tx * s + nx * d, a[1] + ty * s + ny * d];
+    const p00 = P(sA, dA), p10 = P(sB, dA), p11 = P(sB, dB), p01 = P(sA, dB);
+    const info = [M_TRIM, fh, 0, 99];
+    const quad = (p: [number, number], q: [number, number], z0q: number, z1q: number, n: number[]) => {
+      D.vert(p[0], p[1], z0q, n, 1, 0, z0q - g, info, info2, col); D.vert(q[0], q[1], z0q, n, 1, 1, z0q - g, info, info2, col); D.vert(q[0], q[1], z1q, n, 1, 1, z1q - g, info, info2, col);
+      D.vert(p[0], p[1], z0q, n, 1, 0, z0q - g, info, info2, col); D.vert(q[0], q[1], z1q, n, 1, 1, z1q - g, info, info2, col); D.vert(p[0], p[1], z1q, n, 1, 0, z1q - g, info, info2, col);
+    };
+    // sides (CCW order p00 → p10 → p11 → p01 when d increases outward and s to the right)
+    const ring = [p00, p01, p11, p10];
+    for (let i = 0; i < 4; i++) {
+      const p = ring[i], q = ring[(i + 1) % 4];
+      const ex = q[0] - p[0], ey = q[1] - p[1], el = Math.hypot(ex, ey) || 1;
+      quad(p, q, z0, z1, [ey / el, 0, ex / el]);
+    }
+    // top and bottom (porch floors and roofs are seen from below at street level)
+    const up = [0, 1, 0], down = [0, -1, 0], infoTop = [M_TRIM, fh, 0, 99];
+    for (const p of [p00, p01, p11, p00, p11, p10]) D.vert(p[0], p[1], z1, up, 1, 0, 0, infoTop, info2, col);
+    for (const p of [p00, p10, p11, p00, p11, p01]) D.vert(p[0], p[1], z0, down, 1, 0, 0, infoTop, info2, col);
+  };
+}
+
+function addPortal(D: Acc, b: Building, a: [number, number], c: [number, number], len: number, wallTop: number, seed: number, ground: FacadeContext['ground']) {
+  const form = b.fac.wor!.form;
+  const dx = (c[0] - a[0]) / len, dy = (c[1] - a[1]) / len;
+  // The approach can be well below the footprint's median terrain sample.
+  const g = ground((a[0]+c[0])/2 + dy*1.75, (a[1]+c[1])/2 - dx*1.75);
+  const footing = Math.min(b.base, g) - .3;
+  const width = THREE.MathUtils.clamp(len * .4, 3.6, 11);
+  // Size from the recorded wall, but fit the entire entrance between the
+  // approach and the eave, even on a slope or under a pitched roof.
+  const eave = wallTop - b.gnd;
+  const clearance = wallTop - g;
+  const minLeaf = 2.1;
+  if (clearance <= minLeaf) return;
+  const height = Math.min(clearance, THREE.MathUtils.clamp(eave * .72, 3, 8.5));
+  const framed = height >= 3, low = height < .45 + minLeaf + .95;
+  const steps = low ? 1 : 3;
+  const rise = Math.min(.15, clearance - minLeaf);
+  const threshold = g + steps * rise;
+  const top = g + height;
+  const cap = low ? .1 : .25;
+  const lintel = low ? .25 : .7;
+  const head = framed
+    ? top - (form === 'modern' ? .25 : lintel + cap)
+    : Math.max(threshold + minLeaf, top - .05);
+  const left = (len - width) / 2, right = left + width;
+  const count = width >= 8 ? 3 : 1, span = (width - 1.4 - (count - 1) * .5) / count;
+  const stone = new THREE.Color(0xd8cfba);
+  const box = wallBox(D, a, c, len, g, eave, stone, seed);
+  if (framed) {
+    for (const x of [left, right - .7]) box(x, x + .7, 0, .7, footing, head);
+  }
+  const recess = wallBox(D, a, c, len, g, eave, new THREE.Color(0x253440), seed);
+  const door = wallBox(D, a, c, len, g, eave, new THREE.Color(0x4a2f20), seed);
+  for (let i = 0; i < count; i++) {
+    const x = left + .7 + i * (span + .5), mid = x + span / 2;
+    const leaf = Math.min(2, span / 2 - .06);
+    if (framed && i) box(x - .5, x, 0, .7, threshold, head);
+    // Clear the 0.27 m sill face while staying behind the 0.70 m piers.
+    // On a low eave the backing only fills the joint between the leaves.
+    const half = framed ? span / 2 : leaf + .02;
+    recess(mid - half, mid + half, 0, .32, threshold, head);
+    for (const l of [mid - leaf - .02, mid + .02]) {
+      door(l, l + leaf, .32, .39, threshold, Math.min(threshold + 3.2, head));
+    }
+  }
+  for (let i = 0; i < steps; i++) {
+    const depth = .7 + i * .35;
+    box(left + .7, right - .7, i ? depth : 0, depth + .35, footing, g + (steps - i) * rise);
+  }
+  if (!framed) return;
+  if (form === 'modern') box(left, right, 0, 1.2, head, top);
+  else {
+    box(left, right, 0, .7, head, top - cap);
+    box(left - .1, right + .1, 0, .8, top - cap, top);
+    const peak = Math.min(top + width * .16, wallTop - .05);
+    if (form === 'gable' && peak > top) {
+      // Triangular prism, with two sloping top faces.
+      const points = [[left, .7, top], [right, .7, top], [len/2, .7, peak],
+                      [left, 0, top], [right, 0, top], [len/2, 0, peak]];
+      for (const face of [[0,1,2], [3,0,2], [3,2,5], [2,1,4], [2,4,5]]) {
+        const slope = (face[0] === 3 ? -2 : 2) * (peak - top) / width;
+        const n = face[0] === 0 ? [dy,0,dx] : new THREE.Vector3(slope*dx,1,-slope*dy).normalize().toArray();
+        for (const i of face) {
+          const [s,d,z] = points[i];
+          D.vert(a[0]+dx*s+dy*d,a[1]+dy*s-dx*d,z,n,1,s,z-g,[M_TRIM,eave,0,99],[seed,0,0,0],stone);
+        }
+      }
+    }
+  }
+}
+
+// Revolve a cross-section in data coordinates. Each triangle shares the
+// building's picking index and colour span, including the drum glazing.
+function addDome(A: Acc, bi: number, model: RoofModel, mat: number, wall: THREE.Color) {
+  const d = model.dome!, start = model.azimuth!, z = model.roofZ;
+  const trim = new THREE.Color(0xd8cfba), copper = new THREE.Color(d.c), glass = new THREE.Color(0x263844);
+  const spring = z + 1 + d.drum + .35;
+  function band(n: number, r0: number, r1: number, z0: number, z1: number, m: number, col: THREE.Color, windows = false) {
+    const step = 2 * Math.PI / n;
+    for (let i = 0; i < n; i++) {
+      const angle = start + i * step, nx = Math.cos(angle), ny = Math.sin(angle);
+      const normal = new THREE.Vector3(nx*(z1-z0),r0-r1,-ny*(z1-z0)).normalize().toArray();
+      const vertex = (j: number, upper: boolean) => {
+        const a = start + (j - .5) * step, x = Math.cos(a), y = Math.sin(a);
+        const r = upper ? r1 : r0, h = upper ? z1 : z0;
+        const smooth = m === M_DOME && n === 24;
+        const norm = smooth ? new THREE.Vector3(x*r/d.r**2,(h-spring)/d.rise**2,-y*r/d.r**2).normalize().toArray() : normal;
+        A.vert(d.x + r*x, d.y + r*y, h, norm, 1, smooth ? j : j*r0*step, h-z+1, [m,4,F_PARTY,99],[0,0,0,0],col);
+      };
+      vertex(i,false); vertex(i+1,false); vertex(i+1,true);
+      A.f2b.push(bi);
+      if (r1 > 0) {
+        vertex(i,false); vertex(i+1,true); vertex(i,true);
+        A.f2b.push(bi);
+      }
+      if (windows && i % 2 === 0) {
+        const offset = r0 * Math.cos(step/2) + .05;
+        for (const [s,t] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]) {
+          A.vert(d.x+nx*offset-ny*s*.65,d.y+ny*offset+nx*s*.65,(z0+z1)/2+t*.95,normal,1,s,t,
+            [M_DRUM_GLASS,4,0,0],[0,0,0,0],glass);
+        }
+        A.f2b.push(bi,bi);
+      }
+    }
+  }
+  const base = 12.2 / Math.cos(Math.PI/8);
+  band(8,base,base,z,z+1,mat,wall);
+  band(8,base,0,z+1,z+1,M_TRIM,wall);
+  band(24,11.6,11.6,z+1,spring-.35,mat,wall,true);
+  band(24,11.6,12.1,spring-.35,spring-.35,M_TRIM,trim);
+  band(24,12.1,12.1,spring-.35,spring,M_TRIM,trim);
+  band(24,12.1,d.r,spring,spring,M_TRIM,trim);
+  let r = d.r, h = spring;
+  for (let i = 1; i <= 6; i++) {
+    const a = i * Math.PI / 12, nextR = i === 6 ? 0 : d.r * Math.cos(a), nextH = spring + d.rise * Math.sin(a);
+    band(24,r,nextR,h,nextH,M_DOME,copper);
+    r = nextR; h = nextH;
+  }
+  band(8,1.1,1.1,h-.2,h+1.6,M_TRIM,trim);
+  band(8,1.1,0,h+1.6,h+2.3,M_TRIM,copper);
+}
+
 interface Chunk {
   mesh: THREE.Mesh;
   detail: THREE.Mesh | null;
@@ -168,6 +339,7 @@ interface Span { chunk: number; start: number; count: number }
 
 export interface FacadeContext {
   footprints: Footprints;
+  ground: (x: number, y: number) => number;
   /** unit vector (data space) from (x,y) toward the nearest street within r metres, or null */
   streetDir: (x: number, y: number, r: number) => [number, number, number] | null;
 }
@@ -267,8 +439,7 @@ export class BuildingLayer {
         const o = obb(rings[0]);
         const hip = b.roof.s === 'hipped' || b.roof.s === 'pyramidal' || b.roof.s === 'mansard';
         const pitch = (Math.max(12, Math.min(60, b.roof.p || 30)) * Math.PI) / 180;
-        let rise = Math.tan(pitch) * o.halfW;
-        rise = Math.min(rise, b.h * 0.45, 7.5);
+        const rise = b.roof.rise ?? Math.min(Math.tan(pitch) * o.halfW, b.h * 0.45, 7.5);
         if (rise > 0.6 && o.halfW > 1.5) {
           const k = rise / o.halfW;
           const nx = -o.uy, ny = o.ux;
@@ -278,7 +449,7 @@ export class BuildingLayer {
             [k * nx, k * ny, k * (o.halfW - cpd)],
           ];
           if (hip) planes.push([-k * o.ux, -k * o.uy, k * (o.halfL + cad)], [k * o.ux, k * o.uy, k * (o.halfL - cad)]);
-          model = { kind: hip ? 2 : 1, roofZ: top, eave: top - rise, planes, ridge: { cx: o.cx, cy: o.cy, ux: o.ux, uy: o.uy, halfL: o.halfL, halfW: o.halfW, rise } };
+          model = { kind: hip ? 2 : 1, roofZ: top, eave: b.roof.rise ? top : top - rise, planes, ridge: { cx: o.cx, cy: o.cy, ux: o.ux, uy: o.uy, halfL: o.halfL, halfW: o.halfW, rise } };
           this.stats.pitched++;
         }
       }
@@ -286,10 +457,11 @@ export class BuildingLayer {
       if (parapet) model.roofZ = top - 0.55;
       this.roofs[bi] = model;
       const eaveRel = model.eave - b.gnd;
-      const st = Math.max(1, Math.min(b.fac.st || 1, Math.floor(eaveRel / 2.5) || 1));
-      const fh = Math.max(2.5, Math.min(5.2, eaveRel / st));
+      const st = style === 7 ? 1 : Math.max(1, Math.min(b.fac.st || 1, Math.floor(eaveRel / 2.5) || 1));
+      const fh = style === 7 ? Math.max(2.5, eaveRel) : Math.max(2.5, Math.min(5.2, eaveRel / st));
 
       // ---------- per-edge flags: party walls, front, shopfronts
+      const portal = b.fac.wor && b.fac.wor.form !== 'house';
       const outer = rings[0];
       const edgeInfo: { party: boolean; street: number }[] = [];
       let frontEdge = -1, frontScore = -Infinity;
@@ -304,7 +476,7 @@ export class BuildingLayer {
         const street = sd ? nx * sd[0] + ny * sd[1] : 0;
         edgeInfo.push({ party, street });
         if (!party && len > 2.5 && sd) {
-          const score = street * Math.min(len, 9) - sd[2] * 0.05;
+          const score = portal ? street * Math.min(len, 40) : street * Math.min(len, 9) - sd[2] * 0.05;
           if (score > frontScore) { frontScore = score; frontEdge = i; }
         }
       }
@@ -323,12 +495,17 @@ export class BuildingLayer {
           if (ei.party) { flags |= F_PARTY; this.stats.partyWalls++; }
           if (ri === 0 && i === frontEdge) flags |= F_FRONT;
           const front = ri === 0 ? fronts?.get(reversed ? (r.length * 2 - 2 - i) % r.length : i) : undefined;
-          if (!front && b.fac.shop && !ei.party && ri === 0 && (i === frontEdge || ei.street > 0.55)) { flags |= F_SHOP; this.stats.shopWalls++; }
+          const facesStreet = ei.street > 0.55 || (i === frontEdge && (b.fac.shopSrc !== 'row' || ei.street > 0.3));
+          if (!front && b.fac.shop && !ei.party && ri === 0 && facesStreet) { flags |= F_SHOP; this.stats.shopWalls++; }
           if (model.kind === 0 && (parapet || fam === 'decker' || fam === 'rowhouse')) flags |= F_CORNICE;
           if(!ri && len>1.8 && b.type!=='OUTBLDG')
             this.edges.push({bi,front,streetFacing: !ei.party && ei.street > 0.55,ax,ay,dx:dx/len,dy:dy/len,len,g:b.gnd,fh,eave:eaveRel,flags,style,seed:Math.round((seed+i*.137)*1024)/1024});
           const info = [matId, fh, flags, eaveRel];
-          const info2 = [seed + i * 0.137, 0, style, len];
+          // Keep the round light off long side walls and shallow roof returns.
+          const ridge = model.ridge;
+          const gableEnd = style === 7 && ridge && len > 7 && Math.abs(dx*ridge.ux + dy*ridge.uy) < len*.7
+            && roofHeight(model, (ax+bx)/2, (ay+by)/2) >= model.eave + 3.26;
+          const info2 = [seed + i * 0.137, gableEnd ? 1 : 0, style, len];
           // split edge where the roof function changes slope
           const ts = [0, 1];
           if (model.kind !== 0) {
@@ -414,12 +591,23 @@ export class BuildingLayer {
           emitTris(poly, [], (x, y) => model.eave + Math.max(0, a * x + b2 * y + c2), nrm, (x, y) => [(-b2 * x + a * y) / g, ((a * x + b2 * y + c2) / g) * sec], M_ROOF_PITCH);
         }
       }
+      if (b.roof.dome) {
+        const i = Math.max(0, frontEdge);
+        const [ax, ay] = outer[i], [bx, by] = outer[(i + 1) % outer.length];
+        model.dome = b.roof.dome;
+        model.azimuth = Math.atan2(ax - bx, by - ay);
+        addDome(A, bi, model, matId, wallCol);
+      }
       this.spans[bi] = { chunk: chunkIndex, start, count: A.count - start };
 
       // ---------- details (porches) and roof clutter (illustrative)
       if (frontEdge >= 0 && b.type !== 'OUTBLDG') {
         const porchFam = fam === 'decker' ? 'stack' : (fam === 'victorian' || (fam === 'colonial' && hash01(b.id, 21) < 0.45) || fam === 'shingle') ? 'single' : null;
-        if (porchFam) {
+        if (portal) {
+          const a = outer[frontEdge], c = outer[(frontEdge + 1) % outer.length];
+          const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
+          if (len >= 5 && !edgeInfo[frontEdge].party) addPortal(D, b, a, c, len, model.eave, seed, this.ctx.ground);
+        } else if (porchFam) {
           const [ax, ay] = outer[frontEdge], [bx, by] = outer[(frontEdge + 1) % outer.length];
           const len = Math.hypot(bx - ax, by - ay);
           if (len >= 4.5) {
@@ -445,7 +633,7 @@ export class BuildingLayer {
           this.stats.chimneys++;
         } else this.stats.chimneysSkipped++;
       }
-      if (model.kind === 0 && PARAPET_FAMS.has(fam) && b.footprintM2 > 250) {
+      if (model.kind === 0 && fam !== 'worship' && PARAPET_FAMS.has(fam) && b.footprintM2 > 250) {
         const n = Math.min(5, Math.floor(b.footprintM2 / 280));
         for (let k = 0; k < n; k++) {
           const x = b.c[0] + (hash01(b.id, 30 + k) - 0.5) * Math.sqrt(b.footprintM2) * 0.6;
@@ -483,33 +671,11 @@ export class BuildingLayer {
 
   /** Front porch: one level, or a stacked triple-decker porch (illustrative). */
   private porch(D: Acc, b: Building, _bi: number, a: [number, number], c: [number, number], len: number, levels: number, fh: number, col: THREE.Color, seed: number) {
-    const tx = (c[0] - a[0]) / len, ty = (c[1] - a[1]) / len;
-    const nx = ty, ny = -tx; // outward for CCW ring
     const width = levels > 1 ? Math.min(len - 1, Math.max(3.6, len * 0.55)) : Math.min(len - 1.2, 3.4);
     const s0 = levels > 1 ? (hash01(b.id, 13) < 0.5 ? 0.4 : len - width - 0.4) : (len - width) / 2;
     const depth = levels > 1 ? 2.3 : 2.0;
     const g = b.gnd;
-    const info2 = [seed, 0, 0, 0];
-    const box = (sA: number, sB: number, dA: number, dB: number, z0: number, z1: number) => {
-      const P = (s: number, d: number): [number, number] => [a[0] + tx * s + nx * d, a[1] + ty * s + ny * d];
-      const p00 = P(sA, dA), p10 = P(sB, dA), p11 = P(sB, dB), p01 = P(sA, dB);
-      const info = [M_TRIM, fh, 0, 99];
-      const quad = (p: [number, number], q: [number, number], z0q: number, z1q: number, n: number[]) => {
-        D.vert(p[0], p[1], z0q, n, 1, 0, z0q - g, info, info2, col); D.vert(q[0], q[1], z0q, n, 1, 1, z0q - g, info, info2, col); D.vert(q[0], q[1], z1q, n, 1, 1, z1q - g, info, info2, col);
-        D.vert(p[0], p[1], z0q, n, 1, 0, z0q - g, info, info2, col); D.vert(q[0], q[1], z1q, n, 1, 1, z1q - g, info, info2, col); D.vert(p[0], p[1], z1q, n, 1, 0, z1q - g, info, info2, col);
-      };
-      // sides (CCW order p00 → p10 → p11 → p01 when d increases outward and s to the right)
-      const ring = [p00, p01, p11, p10];
-      for (let i = 0; i < 4; i++) {
-        const p = ring[i], q = ring[(i + 1) % 4];
-        const ex = q[0] - p[0], ey = q[1] - p[1], el = Math.hypot(ex, ey) || 1;
-        quad(p, q, z0, z1, [ey / el, 0, ex / el]);
-      }
-      // top and bottom (porch floors and roofs are seen from below at street level)
-      const up = [0, 1, 0], down = [0, -1, 0], infoTop = [M_TRIM, fh, 0, 99];
-      for (const p of [p00, p01, p11, p00, p11, p10]) D.vert(p[0], p[1], z1, up, 1, 0, 0, infoTop, info2, col);
-      for (const p of [p00, p10, p11, p00, p11, p01]) D.vert(p[0], p[1], z0, down, 1, 0, 0, infoTop, info2, col);
-    };
+    const box = wallBox(D, a, c, len, g, fh, col, seed);
     for (let k = 0; k < levels; k++) {
       const zf = g + (k === 0 ? 0.55 : k * fh + 0.35);
       if (k === 0) box(s0 + 0.05, s0 + width - 0.05, 0.02, depth - 0.05, b.base, zf - 0.2); // foundation skirt down to grade
@@ -659,7 +825,7 @@ export class BuildingLayer {
     const mesh=this.trimMesh, m=new THREE.Matrix4(), c=new THREE.Color();
     const p=new THREE.Vector3(), q=new THREE.Quaternion(), scale=new THREE.Vector3();
     let count=0;
-    for(const {ax,ay,dx,dy,len,g,fh,eave,flags,style,seed,front} of this.edges){
+    for(const {bi,ax,ay,dx,dy,len,g,fh,eave,flags,style,seed,front} of this.edges){
       if(front?.treatment && front.treatment!=='theatre') continue;
       const x=cam.x-ax,y=-cam.z-ay;
       const u=THREE.MathUtils.clamp(x*dx+y*dy,0,len);
@@ -671,7 +837,16 @@ export class BuildingLayer {
         mesh.setMatrixAt(count,m.compose(p,q,scale.set(w,height,d)));
         mesh.setColorAt(count++,c.setHex(col));
       };
-      const n=Math.max(1,Math.floor(len/[2.8,2.4,2.6,1.8,3.4,6,1.6][style]+.35)), bw=len/n;
+      const n=Math.max(1,Math.floor(len/[2.8,2.4,2.6,1.8,3.4,6,1.6,4.2][style]+.35)), bw=len/n;
+      if (style === 7) {
+        const trim = 0xd8cfba, below = g - this.buildings[bi].base + .3;
+        box(len/2,eave-.13,.12,len,.19,.34,trim);
+        for (let i=0; i<=n; i++) {
+          box(i*bw,(eave-below)/2,.09,.35,eave+below,.18,trim);
+          if (i<n) box((i+.5)*bw,.22*fh-.08,.12,bw*.36+.44,.16,.3,trim);
+        }
+        continue;
+      }
       const stone=style===0?0xefe6ce:0xbca98f, metal=0x263236;
       if(flags&F_CORNICE){
         box(len/2,eave-.13,.12,len,.19,.34,stone);
@@ -796,7 +971,7 @@ metalnessFactor = fo.metal;`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += fo.emis;`);
   };
-  mat.customProgramCacheKey = () => 'ob-facade-v4';
+  mat.customProgramCacheKey = () => 'ob-facade-v5';
   return mat;
 }
 
@@ -854,7 +1029,15 @@ FacOut facade() {
 
   if (m >= 9.5) {
     // ---------------- roofs and trim
-    if (m < 10.5) {
+    if (m > 13.5) {
+      // Drum glass shares the arched windows' warm night colour.
+      emis = uNight * .14 * vec3(1.,.66,.3);
+      rough = .24;
+    } else if (m > 12.5) {
+      float rib = abs(fract(uv.x + .5) - .5);
+      base *= 1.0 - .13 * (1.0 - smoothstep(.01, .035 + fw.x, rib));
+      rough = .55;
+    } else if (m < 10.5) {
       // flat roof: membrane / gravel, faint seams
       float n = obNoise(uv * 1.7);
       base *= 0.92 + 0.12 * n;
@@ -884,7 +1067,7 @@ FacOut facade() {
     float sn = snow * up * smoothstep(0.25, 0.6, snow + 0.25 * obNoise(vWPos.xz * 0.6));
     base = mix(base, vec3(0.93, 0.95, 0.98), sn);
     rough = mix(rough, 0.7, sn);
-    o.col = base; o.rough = rough; o.metal = 0.0; o.emis = vec3(0.0);
+    o.col = base; o.rough = rough; o.metal = 0.0; o.emis = emis;
     return o;
   }
 
@@ -998,10 +1181,11 @@ FacOut facade() {
 
   // ---------------- windows, doors and shopfronts
   bool curtain = style == 6.0;
-  if (len > 1.8 && uv.y > 0.0 && uv.y < eave + 0.01) {
-    float bay = style == 0.0 ? 2.8 : style == 1.0 ? 2.4 : style == 2.0 ? 2.6 : style == 3.0 ? 1.8 : style == 4.0 ? 3.4 : style == 5.0 ? 6.0 : 1.6;
-    float wf = style == 0.0 ? 0.36 : style == 1.0 ? 0.48 : style == 2.0 ? 0.55 : style == 3.0 ? 0.78 : style == 4.0 ? 0.42 : style == 5.0 ? 0.25 : 0.94;
-    float whf = style == 0.0 ? 0.48 : style == 1.0 ? 0.5 : style == 2.0 ? 0.58 : style == 3.0 ? 0.55 : style == 4.0 ? 0.6 : style == 5.0 ? 0.3 : 0.9;
+  bool worship = style == 7.0;
+  if (len > 1.8 && uv.y > 0.0 && (uv.y < eave + 0.01 || worship)) {
+    float bay = worship ? 4.2 : style == 0.0 ? 2.8 : style == 1.0 ? 2.4 : style == 2.0 ? 2.6 : style == 3.0 ? 1.8 : style == 4.0 ? 3.4 : style == 5.0 ? 6.0 : 1.6;
+    float wf = worship ? 0.36 : style == 0.0 ? 0.36 : style == 1.0 ? 0.48 : style == 2.0 ? 0.55 : style == 3.0 ? 0.78 : style == 4.0 ? 0.42 : style == 5.0 ? 0.25 : 0.94;
+    float whf = worship ? 0.62 : style == 0.0 ? 0.48 : style == 1.0 ? 0.5 : style == 2.0 ? 0.58 : style == 3.0 ? 0.55 : style == 4.0 ? 0.6 : style == 5.0 ? 0.3 : 0.9;
     float nb = max(1.0, floor(len / bay + 0.35));
     float bw = len / nb;
     float bi = floor(uv.x / bw);
@@ -1013,10 +1197,30 @@ FacOut facade() {
     float ww = min(bw * wf, style == 0.0 ? 1.15 : 3.0);
     float wh = fh * whf;
     float x0 = (bw - ww) * 0.5;
-    float y0 = curtain ? fh * 0.05 : style == 2.0 ? fh * 0.28 : fh * 0.3;
+    float y0 = worship ? fh * .22 : curtain ? fh * 0.05 : style == 2.0 ? fh * 0.28 : fh * 0.3;
     bool isWin = false, isDoor = false, isShop = false;
     vec2 wp = vec2(0.0), wsz = vec2(1.0);
-    if (fi < 0.5 && shop) {
+    if (worship) {
+      // Signed distance to the arched opening, or the round light in a gable.
+      float radius = ww * .5;
+      vec2 q = vec2(lx - bw * .5, uv.y - y0);
+      float edge = max(-q.y, length(vec2(q.x, max(0., q.y - wh + radius))) - radius);
+      if (uv.y > eave && vInfo2.y > .5 && !party) {
+        q = uv - vec2(len * .5, eave + 2.2);
+        edge = length(q) - .9;
+      }
+      if (edge < 0.) {
+        vec2 pane = q / .45;
+        vec2 lead = abs(fract(pane + .5) - .5);
+        float light = smoothstep(.022, .045 + pix, min(lead.x, lead.y));
+        float tint = obH21(floor(pane) + seed * 41.);
+        vec3 glass = mix(vec3(.024,.051,.083), vec3(.065,.12,.16), tint);
+        if (tint > .83) glass = vec3(.16,.094,.034);
+        base = mix(vec3(.014), glass, light);
+        emis = uNight * light * (.14 + .32 * tint) * vec3(1.,.66,.3);
+        rough = .24;
+      } else if (edge < .16) base = vec3(.687,.624,.491);
+    } else if (fi < 0.5 && shop) {
       // shopfront glazing with a sign band
       float top = min(fh - 0.7, 3.3);
       if (ly > 0.45 && ly < top && lx > 0.18 && lx < bw - 0.18) { isShop = true; wp = vec2(lx - 0.18, ly - 0.45); wsz = vec2(bw - 0.36, top - 0.45); }

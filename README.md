@@ -62,7 +62,7 @@ Aim the dot and press **I** to inspect, or **N** to leave a note in walk, bike, 
 | Ground imagery (leaf-off, spring 2025, about 0.9 m/pixel) | 1,085 tiles | MassGIS Aerial Imagery 2025 |
 | Roof colours sampled from that imagery | 12,616 | derived from MassGIS imagery |
 | Facade and roof descriptions (material, colour, roof form) | 13,703 | **estimated** by documented rules; 129 roof shapes from OSM tags |
-| Buildings drawn with a shopfront | 1,157 | assessor use + Town Storefront Survey |
+| Buildings drawn with a shopfront | 986 | assessor use code, Town Storefront Survey, OpenStreetMap businesses |
 | MassDOT traffic segments (2024 AADT) → OSM street ways matched | 1,988 → 1,151 | MassDOT Road Inventory (only 5 source segments are actual counts; the rest are grown or modeled by MassDOT) |
 | Construction signs (default) · planning signs (optional) · routine permit markers (optional) | 13 · 2 · 117 | Town of Brookline permits, Planning and news sources, checked 2026-12-26 |
 

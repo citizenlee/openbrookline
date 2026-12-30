@@ -65,7 +65,7 @@ function trafficSection(r: Road, world: World) {
 }
 
 const MAT_LABEL: Record<string, string> = { clapboard: 'Clapboard (wood or vinyl siding)', shingle: 'Shingles', brick: 'Brick', stone: 'Stone', stucco: 'Stucco', concrete: 'Concrete', glass: 'Glass curtain wall', metal: 'Metal panels' };
-const FAM_LABEL: Record<string, string> = { decker: 'Triple-decker', colonial: 'Colonial', victorian: 'Victorian', tudor: 'Tudor', cape: 'Cape', ranch: 'Ranch', rowhouse: 'Row house / townhouse', apartment: 'Brick apartment block', commercial: 'Commercial block', modern: 'Modern building', civic: 'Civic / institutional', classical: 'Classical civic', shingle: 'Shingle / Craftsman', stucco: 'Mediterranean', garage: 'Parking garage', outbuilding: 'Garage or outbuilding' };
+const FAM_LABEL: Record<string, string> = { worship: 'House of worship', decker: 'Triple-decker', colonial: 'Colonial', victorian: 'Victorian', tudor: 'Tudor', cape: 'Cape', ranch: 'Ranch', rowhouse: 'Row house / townhouse', apartment: 'Brick apartment block', commercial: 'Commercial block', modern: 'Modern building', civic: 'Civic / institutional', classical: 'Classical civic', shingle: 'Shingle / Craftsman', stucco: 'Mediterranean', garage: 'Parking garage', outbuilding: 'Garage or outbuilding' };
 const swatch = (c: string) => `<i style="display:inline-block;width:12px;height:12px;border-radius:2px;border:1px solid rgba(0,0,0,.2);vertical-align:-2px;margin-right:5px;background:${esc(c)}"></i>`;
 function facadeBadges(b: Building) {
   if (!b.fac) return '';
@@ -76,13 +76,22 @@ function facadeBadges(b: Building) {
 function facadeSection(b: Building) {
   if (!b.fac) return '';
   const f = b.fac, r = b.roof;
+  const shopNote = f.shopSrc && {
+    verified: 'community-verified', survey: 'Town Storefront Survey', osm: 'business mapped in OpenStreetMap',
+    row: 'estimated: recorded businesses nearby on the same parcel', code: 'estimated from commercial use code',
+  }[f.shopSrc];
+  const w = f.wor;
+  const roofNote = r.sSrc === 'verified' ? 'community-verified' : r.sSrc === 'osm' ? r.sBasis : `estimated: ${r.sBasis}`;
   const srcNote = (src: string, basis?: string) => src === 'verified' ? 'community-verified' : src === 'osm' ? basis || 'OpenStreetMap' : `estimated${basis ? ` from ${basis}` : ''}`;
   return section('Facade & roof (data-informed illustration)', kv([
     ['Type', esc(FAM_LABEL[f.fam] || f.fam), `from ${f.b}`],
     ['Walls', esc(MAT_LABEL[f.m] || f.m), srcNote(f.mSrc, f.mBasis || (f.mSrc === 'estimated' ? f.b : undefined))],
     ['Wall colour', `${swatch(f.c)}${esc(f.c)}`, f.cSrc === 'verified' ? 'community-verified' : 'estimated (typical palette, not observed)'],
-    ['Ground floor', f.shop ? (b.storefronts?.length ? 'Shopfronts' : 'Shopfronts (commercial use)') : undefined, f.shop ? (b.storefronts?.length ? 'Town Storefront Survey' : 'estimated from use class') : undefined],
-    ['Roof shape', `${esc(r.s)}${r.s !== 'flat' ? ` <small>(${r.p}° pitch)</small>` : ''}`, r.sSrc === 'verified' ? 'community-verified' : r.sSrc === 'osm' ? r.sBasis : `estimated: ${r.sBasis}`],
+    ['Ground floor', f.shop ? (f.shopSrc === 'row' || f.shopSrc === 'code' ? 'Shopfronts (estimated)' : 'Shopfronts') : undefined, shopNote],
+    ['Place of worship', w && { church: 'Church', synagogue: 'Synagogue', other: 'Place of worship' }[w.k],
+      w && { osm: 'OpenStreetMap', mhc: 'MHC inventory use', assessor: 'assessor use and style' }[w.src]],
+    ['Roof shape', `${esc(r.s)}${r.s !== 'flat' ? ` <small>(${r.p}° pitch)</small>` : ''}`, roofNote + (r.rise ? ' · roof height above the walls is illustrative' : '')],
+    ['Dome', r.dome && `about ${2 * r.dome.r} m across`, 'position, width and colour from MassGIS 2025 aerial imagery; height illustrative'],
     ['Roof colour', `${swatch(r.c)}${esc(r.c)}`, r.cSrc === 'aerial' ? 'derived from MassGIS 2025 aerial imagery' : r.cSrc === 'verified' ? 'community-verified' : 'estimated (no clean aerial sample)'],
   ]), 'No open public dataset records what Brookline\'s walls look like, so wall material, colour, windows, doors and porches are drawn by documented rules from the assessor style, year built, storeys, use, MHC inventory and OSM tags. Height provenance is separate (above). Know better? Suggest a correction with <code>facade_material</code>, <code>facade_colour</code>, <code>roof_shape</code> or <code>roof_colour</code>.');
 }

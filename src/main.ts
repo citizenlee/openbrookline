@@ -1378,7 +1378,7 @@ async function main() {
     }
     await nextFrame();
     advance(56);
-    buildings ??= await BuildingLayer.create(world.buildings, { footprints, streetDir: (x, y, r) => roadNet.streetDir(x, y, r) });
+    buildings ??= await BuildingLayer.create(world.buildings, { footprints, ground, streetDir: (x, y, r) => roadNet.streetDir(x, y, r) });
     buildings.recolour(colour);
     if (massing) {
       massing.removeFromParent();

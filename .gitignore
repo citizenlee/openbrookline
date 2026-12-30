@@ -8,3 +8,16 @@ test-results/
 playwright-report/
 
 *.pid
+
+# Local review captures, comparison sheets and scratch notes stay out of the repo
+*-notes/
+storefront-fix/
+shots/
+shots-*/
+compare/
+compare*/
+probe/
+probe-*/
+review-shots/
+*-shots.tgz
+*-review*/

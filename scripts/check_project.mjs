@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SHOP_SOURCES } from './lib/shopfronts.mjs';
 import { ROOF_SHAPES, FACADE_MATERIALS } from './lib/facades.mjs';
 import { loadCorrections, validateCorrection, EDITABLE, layerForId } from './lib/corrections.mjs';
 
@@ -216,13 +217,24 @@ for (const s of tour) {
 
 // ---------------------------------------------------------------- v0.2: facades, roofs, aerial, traffic
 {
-  const FAM = new Set(['decker', 'colonial', 'victorian', 'tudor', 'cape', 'ranch', 'modern', 'apartment', 'commercial', 'civic', 'garage', 'rowhouse', 'shingle', 'outbuilding', 'stucco', 'classical']);
+  const FAM = new Set(['decker', 'colonial', 'victorian', 'tudor', 'cape', 'ranch', 'modern', 'apartment', 'commercial', 'civic', 'garage', 'rowhouse', 'shingle', 'outbuilding', 'stucco', 'classical', 'worship']);
   const badF = buildings.filter((b) => !b.fac || !b.roof || !b.fac.m || !/^#[0-9a-f]{6}$/i.test(b.fac.c) || !/^#[0-9a-f]{6}$/i.test(b.roof.c)
     || !['estimated', 'osm', 'verified'].includes(b.fac.mSrc) || !['estimated', 'verified'].includes(b.fac.cSrc) || !b.fac.b
     || !ROOF_SHAPES.includes(b.roof.s) || !FACADE_MATERIALS.includes(b.fac.m) || !['estimated', 'osm', 'verified'].includes(b.roof.sSrc) || !['aerial', 'estimated', 'verified'].includes(b.roof.cSrc));
   ok(badF.length === 0, `every building has facade + roof attributes with provenance (${badF.length} bad)${badF.length ? ': ' + badF.slice(0, 3).map((b) => b.id).join(', ') : ''}`);
   ok(buildings.every((b) => b.fac.mSrc !== 'osm' || b.fac.mBasis), 'facade materials from OSM cite their tag');
   ok(buildings.every((b) => b.roof.sSrc === 'verified' || b.roof.sBasis), 'every roof shape documents its rule or tag');
+  ok(buildings.every(({ fac: f, roof: r }) => {
+    const w = f.wor, d = r.dome;
+    return (f.shop === true ? SHOP_SOURCES.includes(f.shopSrc) : f.shop === undefined && f.shopSrc === undefined)
+      && (w === undefined || (w && ['church', 'synagogue', 'other'].includes(w.k)
+        && ['dome', 'gable', 'hall', 'modern', 'house'].includes(w.form) && ['osm', 'mhc', 'assessor'].includes(w.src)))
+      && (f.fam === 'worship') === ['dome', 'gable', 'hall'].includes(w?.form)
+      && (r.rise === undefined || (w?.form === 'gable' && r.s === 'gabled' && r.p === 45 && r.sSrc === 'estimated'
+        && Number.isFinite(r.rise) && r.rise > 0 && r.rise <= 8.5))
+      && (d === undefined ? w?.form !== 'dome' : d && w?.form === 'dome' && [d.x, d.y].every(Number.isFinite)
+        && [d.r, d.drum, d.rise].every(n => Number.isFinite(n) && n > 0) && /^#[0-9a-f]{6}$/i.test(d.c));
+  }), 'shopfront sources, worship forms, roof rises and dome dimensions are valid');
   const fams = new Set(buildings.map((b) => b.fac.fam));
   ok([...fams].every((f) => FAM.has(f)), `facade families known: ${[...fams].join(', ')}`, true);
   const aerial = buildings.filter((b) => b.roof.cSrc === 'aerial').length;

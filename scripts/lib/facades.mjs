@@ -10,6 +10,9 @@
 //
 // Every output carries its basis so the inspector can say exactly why.
 
+import { shopSource } from './shopfronts.mjs';
+import { DOMES } from './worship.mjs';
+
 export const FACADE_MATERIALS = ['clapboard', 'shingle', 'brick', 'stone', 'stucco', 'concrete', 'glass', 'metal'];
 export const ROOF_SHAPES = ['flat', 'gabled', 'hipped', 'pyramidal', 'gambrel', 'mansard', 'skillion'];
 
@@ -133,6 +136,17 @@ function roofRule(b, fam, use) {
   }
 }
 
+export function demoted(b, code, shop, use = useClass(b)) {
+  return !shop && use === 'commercial' && (code?.startsWith('1') || ['013', '017', '019'].includes(code));
+}
+
+function worshipMaterial(b, legacy, form) {
+  if (form === 'dome' || /Gothic|Romanesque/.test(b.mhc?.style)) return 'stone';
+  if (legacy === 'shingle' || /Shingle|Greek Revival/.test(b.mhc?.style))
+    return legacy === 'shingle' ? 'shingle' : 'clapboard';
+  return hash01(b.parcel, 3) < 0.6 ? 'brick' : 'stone';
+}
+
 function hex([r, g, b]) {
   return '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 }
@@ -141,38 +155,68 @@ function hex([r, g, b]) {
  * Compute facade + roof attributes. `ortho` is the optional roof-colour table
  * from scripts/bake_ortho.mjs. Mutates b: adds b.fac and b.roof.
  */
-export function describeBuilding(b, ortho) {
+export function describeBuilding(b, ortho, { codes, shops, worship, domes }) {
   const use = useClass(b);
-  const { fam, basis } = family(b, use);
+  const legacy = family(b, use);
   const stories = b.stories || Math.max(1, Math.round(b.h / 3.4));
+
+  const code = codes.get(b.parcel);
+  const shopSrc = shopSource(b, code, legacy.fam, stories, shops);
+  const changeUse = demoted(b, code, shopSrc, use);
+  const { wor, rise } = worship.get(b.id) || {};
+  let { fam, basis } = legacy;
+  if (changeUse) {
+    if (/^APT/.test(b.style)) {
+      fam = b.yearBuilt >= 1960 ? 'modern' : 'apartment';
+      basis = `assessor style ${b.style}`;
+    } else ({ fam, basis } = family(b, 'multifamily'));
+  }
+  if (wor && ['dome', 'gable', 'hall'].includes(wor.form)) {
+    fam = 'worship';
+    basis = { osm: 'OpenStreetMap', mhc: 'MHC inventory use', assessor: 'assessor use and style' }[wor.src];
+  }
+  const attached = wor?.form === 'hall' && domes.get(b.parcel)?.fac;
+  const garden = changeUse && b.style === 'APT-GARDEN' && fam === 'apartment';
 
   // ----- wall material
   let mat, matSrc, matBasis;
   const corrMat = b.facadeMaterial && matchKeyword(b.facadeMaterial, CORR_MATERIAL);
   if (corrMat) { mat = corrMat; matSrc = 'verified'; matBasis = `community correction: "${b.facadeMaterial}"`; }
   else if (b.osm?.material && OSM_MATERIAL[b.osm.material]) { mat = OSM_MATERIAL[b.osm.material]; matSrc = 'osm'; matBasis = `OSM building:material=${b.osm.material}`; }
-  else { mat = FAMILY_MATERIAL[fam](b.id, b); matSrc = 'estimated'; matBasis = undefined; }
+  else {
+    matSrc = 'estimated';
+    if (fam === 'worship') mat = attached?.m || worshipMaterial(b, legacy.fam, wor.form);
+    else mat = garden ? 'brick' : FAMILY_MATERIAL[fam](b.id, b);
+  }
 
   // ----- wall colour
   let col, colSrc;
   if (b.facadeColour && /^#[0-9a-f]{6}$/i.test(b.facadeColour)) { col = b.facadeColour.toLowerCase(); colSrc = 'verified'; }
-  else { col = pick(mat === 'clapboard' && (fam === 'victorian' || fam === 'decker') ? PALETTES.victorian.concat(PALETTES.clapboard) : PALETTES[mat], b.id, 11); colSrc = 'estimated'; }
-
-  // ----- ground floor
-  const shops = (b.storefronts || []).length;
-  const shopfront = shops > 0 || (use === 'commercial' && fam !== 'modern' && b.footprintM2 > 60) || (use === 'commercial' && stories <= 3);
+  else {
+    colSrc = 'estimated';
+    // Retain the existing garden-apartment hues, including grey brick.
+    const finish = garden && matSrc === 'estimated' ? FAMILY_MATERIAL[legacy.fam](b.id, b) : mat;
+    let palette = PALETTES[finish];
+    if (finish === 'clapboard' && (fam === 'victorian' || fam === 'decker')) palette = PALETTES.victorian.concat(palette);
+    if (fam === 'worship' && mat === 'stone') palette = ['#c9bda4', '#b8ad97', '#a89f8e', '#9a958a'];
+    col = attached?.c || (wor?.form === 'dome' && mat === 'stone' ? palette[0] : pick(palette, fam === 'worship' ? b.parcel : b.id, 11));
+  }
 
   // ----- roof shape
   let shape, pitch, shapeSrc, shapeBasis;
   const corr = b.roofShape && (OSM_ROOF[String(b.roofShape).toLowerCase()] || matchKeyword(b.roofShape, CORR_ROOF));
   if (corr) { shape = corr; shapeSrc = 'verified'; shapeBasis = `community correction: "${b.roofShape}"`; }
   else if (b.osm?.roof && OSM_ROOF[b.osm.roof]) { shape = OSM_ROOF[b.osm.roof]; shapeSrc = 'osm'; shapeBasis = `OSM roof:shape=${b.osm.roof}`; }
-  else { const [s, , why] = roofRule(b, fam, use); shape = s; shapeSrc = 'estimated'; shapeBasis = why; }
+  else { const [s, , why] = roofRule(b, legacy.fam, use); shape = s; shapeSrc = 'estimated'; shapeBasis = why; }
   // pitched forms we can draw well need a simple footprint
   const drawable = b.rings.length === 1 && b.footprintM2 <= 900;
   if (shape !== 'flat' && !drawable && shapeSrc === 'estimated') { shape = 'flat'; shapeBasis = 'complex footprint'; }
   pitch = { flat: 0, gabled: 36, hipped: 26, pyramidal: 30, gambrel: 50, mansard: 60, skillion: 15 }[shape];
-  if (shapeSrc === 'estimated' && shape !== 'flat') pitch = roofRule(b, fam, use)[1] || pitch;
+  if (shapeSrc === 'estimated' && shape !== 'flat') pitch = roofRule(b, legacy.fam, use)[1] || pitch;
+
+  if (changeUse && shapeBasis === 'commercial block') shapeBasis = 'apartment or lodging block';
+  const churchGable = rise && shapeSrc === 'estimated' && !b.osm?.roof && !b.roofShape;
+  if (churchGable) { shape = 'gabled'; pitch = 45; shapeBasis = 'church form (estimated)'; }
 
   // ----- roof colour
   let rc, rcSrc;
@@ -181,7 +225,7 @@ export function describeBuilding(b, ortho) {
   else if (o && o[3] >= 12 && o[4] >= 0.4) { rc = hex(o); rcSrc = 'aerial'; }
   else { rc = shape === 'flat' ? pick(['#7d7b76', '#8a8883', '#6f6e6a', '#a9a7a1'], b.id, 5) : pick(['#5b5a58', '#4f4d4b', '#66615c', '#6b5148', '#56595c'], b.id, 5); rcSrc = 'estimated'; }
 
-  b.fac = { fam, b: basis, m: mat, mSrc: matSrc, mBasis: matBasis, c: col, cSrc: colSrc, st: stories, shop: shopfront || undefined };
-  b.roof = { s: shape, p: pitch, sSrc: shapeSrc, sBasis: shapeBasis, c: rc, cSrc: rcSrc };
+  b.fac = { fam, b: basis, m: mat, mSrc: matSrc, mBasis: matBasis, c: col, cSrc: colSrc, st: stories, shop: shopSrc ? true : undefined, shopSrc, wor };
+  b.roof = { s: shape, p: pitch, sSrc: shapeSrc, sBasis: shapeBasis, c: rc, cSrc: rcSrc, rise: churchGable ? rise : undefined, dome: DOMES[b.id] };
   return b;
 }

@@ -1,5 +1,6 @@
 // npm run build && PLAYWRIGHT_BROWSERS_PATH=0 node scripts/verify_riders_and_fronts.mjs
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { preview } from 'vite';
 import { chromium } from 'playwright';
@@ -66,24 +67,43 @@ try {
   await shot(page,'3-coolidge-storefronts');
   const fronts=await page.evaluate(()=>{
     const scene=ob._three.scene, names=[], textures=new Set();
-    const scheduled=scene.getObjectByName('storefronts').children.filter(c=>c.userData.nodes);
-    for(const wall of scheduled){
+    const group=scene.getObjectByName('storefronts');
+    const shops=new Set(ob.world.buildings.filter(b=>b.fac.shop).map(b=>b.id));
+    for(const {userData} of group.children) {
+      if(userData.building && !shops.has(userData.building)) throw Error('Sign without shopfront '+userData.building);
+    }
+    const temple=ob.world.buildings.find(b=>b.id==='bldg-c4e35a04');
+    const domeHeight=ob.footprints.topAt(2146,2120)-temple.gnd-temple.h;
+    const scheduled=group.children.filter(c=>c.userData.nodes);
+    const labels=scheduled.map(wall=>{
       for(const id of wall.userData.nodes){
         const poi=ob.world.places.pois.find(p=>p.id==='osm-node-'+id);
-        if(!poi || (id!==2340900976&&!wall.getObjectByName(poi.name)))throw Error('Missing sign '+id);
+        if(!poi?.name)throw Error('Missing business '+id);
         names.push(poi.name);
       }
+      const titles=[];
       wall.traverse(m=>{
+        if(m!==wall && m.name)titles.push(m.name);
         const img=m.material?.map?.image;
-        if(img?.src?.includes('/textures/photos/')&&img.naturalWidth)textures.add(img.src);
+        if(img?.src?.includes('/textures/photos/')&&img.naturalWidth)textures.add(img.src.split('/').pop());
       });
-    }
-    return {walls:scheduled.length,names,photos:textures.size};
+      return [wall.name,wall.userData.nodes,titles];
+    });
+    return {walls:scheduled.length,names,photos:[...textures].sort(),labels:labels.sort(),
+      shopWalls:ob.buildings.stats.shopWalls,domeHeight};
   });
-  console.log(fronts);
-  assert.equal(fronts.walls,69);
-  assert.equal(fronts.photos,4);
-  assert.equal(fronts.names.length,25);
+  const {labels,...summary}=fronts;
+  console.log(summary);
+  // d3611d3 includes the extra corner returns. Survey titles, custom lettering
+  // and duplicate suppression mean the visible labels can differ from OSM.
+  // Compare every wall's id, node list and named descendants with that scene.
+  assert.equal(fronts.walls,75);
+  assert.equal(fronts.names.length,26);
+  assert.deepEqual(fronts.photos,['bv_harvard_brick_ccby3.jpg','cc_theatre_marquee_cc0.jpg']);
+  assert.equal(createHash('sha256').update(JSON.stringify(labels)).digest('hex'),
+    '6e4bf0b8ee548390bf5dded07ac82d7274181a97e7722a4100749538da870321','Scheduled wall or label changed');
+  assert(fronts.shopWalls<3764);
+  assert(fronts.domeHeight>12);
   const views = [
     ['coolidge-pierce',1574,1989,24.3,1544,2000,21.4],
     ['4-brookline-village-storefronts',1757,1117,18.4,1779,1093,16.1],
