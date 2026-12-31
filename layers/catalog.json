@@ -421,8 +421,8 @@
       "source": "Brookline.News, Town of Brookline, Public Library of Brookline, Brookline Interactive Group",
       "sourceUrl": "https://brookline.news/feed/",
       "license": "Headlines remain the property of their publishers; linked, not relicensed",
-      "snapshot": "2026-12-30",
-      "featureCount": 8,
+      "snapshot": "2026-12-31",
+      "featureCount": 7,
       "provenance": "Headlines and links from publisher feeds; locations estimated by place-name matching",
       "gaps": "Only stories naming a recognisable Brookline place appear. The owl, its perch and its route are illustrative."
     },
