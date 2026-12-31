@@ -1,0 +1,53 @@
+name: Refresh news
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 10,16,22 * * *'
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: refresh-news
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: |
+          node scripts/fetch_news.mjs
+          node scripts/check_news.mjs
+      - run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git diff --quiet -- public/data/news.json; then
+            git add public/data/news.json public/data/catalog.json layers/catalog.json
+            git commit -m 'Refresh local headlines'
+            for attempt in 1 2 3; do
+              git pull --rebase origin main
+              if git push origin HEAD:main; then break; fi
+              if [ "$attempt" = 3 ]; then exit 1; fi
+            done
+          fi
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          site="$RUNNER_TEMP/site"
+          git fetch --depth=1 origin gh-pages
+          git worktree add --detach "$site" FETCH_HEAD
+          test -f "$site/index.html" && test -d "$site/data" || exit 1
+          cp public/data/news.json "$site/data/"
+          node scripts/fetch_news.mjs --sync-catalog "$site/data"
+          git -C "$site" add data/news.json data/catalog.json
+          if ! git -C "$site" diff --cached --quiet; then
+            git -C "$site" commit -m 'Publish local headlines'
+            git -C "$site" push origin HEAD:gh-pages
+            gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
+          fi

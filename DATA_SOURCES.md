@@ -112,7 +112,7 @@ Copied from the research snapshot into `data/construction/` (`construction_sites
 
 The refresh reads [Brookline.News](https://brookline.news/feed/) and its [second page](https://brookline.news/feed/?paged=2), [Town News Flash](https://www.brooklinema.gov/RSSFeed.aspx?ModID=1&CID=All), [Public Library of Brookline](https://www.brooklinelibrary.org/feed/) and [Brookline Interactive Group](https://brooklineinteractive.org/feed/). The local snapshot stores only headline, publisher, link, Eastern publication date, identifier and estimated location fields. Feed summaries are discarded after matching. Headlines remain the property of their publishers.
 
-The scheduled workflow runs at 10:17, 16:17 and 22:17 UTC once installed on `main`. It requires permission to write to `main` and `gh-pages` and request a Pages build. Even if the source snapshot is unchanged, it checks the deployed branch. After merge, run the workflow manually and compare the published news file and catalog with the source snapshot.
+The scheduled workflow runs at 10:17, 16:17 and 22:17 UTC on `main`. It requires permission to write to `main` and `gh-pages` and request a Pages build. Even if the source snapshot is unchanged, it checks the deployed branch. It can also be run manually.
 
 ## Coordinate system
 
